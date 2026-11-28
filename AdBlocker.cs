@@ -356,4 +356,8 @@ namespace Veloce
             }
             catch
             {
-                //
+                // Swallow logging exceptions
+            }
+        }
+    }
+}
