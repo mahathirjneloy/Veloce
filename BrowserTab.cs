@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
 using System.IO;
-using System.Net;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -9,175 +11,294 @@ using Microsoft.Web.WebView2.WinForms;
 
 namespace Veloce
 {
-    public class BrowserTab : IDisposable
+    public class MainForm : Form
     {
-        private static int _nextId = 1;
+        public const string BrowserName = "Veloce";
+        public const string NewTabUrl = "https://app.browser/newtab.html";
+        public const string SettingsUrl = "https://app.browser/settings.html";
+        public const string SidebarUrl = "https://app.browser/sidebar.html";
 
-        public readonly int Id;
-        private readonly MainForm _mainForm;
-        private readonly CoreWebView2Environment _environment;
-        private readonly AdBlocker _adBlocker;
-        private readonly SecurityManager _securityManager;
-        private readonly Settings _settings;
-        private readonly WebView2 _webView;
-        private readonly string _initialUrl;
-        private readonly bool _isPrivate;
+        private static readonly List<MainForm> OpenWindows = new List<MainForm>();
 
-        private string _title = "New Tab";
-        private string _currentUrl = "";
-        private string _faviconUrl = "";
-        private bool _isLoading;
-        private bool _isPinned;
-        private bool _isInitialized;
-        private bool _isDisposed;
-        private DateTime _backgroundSinceUtc = DateTime.MaxValue;
+        private readonly bool _isPrivateWindow;
+        private readonly string _startupArgumentUrl;
+        private Settings _settings;
+        private SecurityManager _securityManager;
+        private AdBlocker _adBlocker;
+        private CoreWebView2Environment _environment;
 
-        // Tracks if the current navigation was an automatic http -> https upgrade
-        private string _pendingHttpsUpgradeOriginalHttpUrl;
-        private string _pendingHttpsUpgradeTargetHttpsUrl;
+        // UI layout: Left sidebar WebView2 + 4px resize splitter + main content panel + subtle status bar
+        private Panel _sidebarHost;
+        private WebView2 _sidebarWebView;
+        private bool _sidebarReady;
+        private Panel _resizeGrip;
+        private Panel _contentPanel;
+        private Panel _statusBar;
+        private Label _statusLabel;
+        private Timer _statusClearTimer;
+        private Timer _suspendCheckTimer;
+        private Timer _hoverRevealTimer;
 
-        public WebView2 Control
+        // Sidebar collapse & hover-overlay state
+        private bool _isSidebarOverlayActive;
+        private bool _isSidebarPopupOpen;
+        private DateTime _mouseLeftSidebarUtc = DateTime.MaxValue;
+        private bool _isResizingSidebar;
+        private int _resizeStartX;
+        private int _resizeStartWidth;
+
+        // Fullscreen state (separate tracking for F11 browser fullscreen and HTML5 video fullscreen)
+        private bool _isVideoFullScreen;
+        private bool _isBrowserFullScreen;
+        private FormBorderStyle _savedBorderStyle;
+        private FormWindowState _savedWindowState;
+
+        // Tabs state
+        private readonly List<BrowserTab> _tabs = new List<BrowserTab>();
+        private readonly Stack<string> _closedTabUrls = new Stack<string>();
+        private BrowserTab _activeTab;
+
+        // Pending permission prompt callbacks by prompt ID
+        private int _nextPermissionPromptId = 1;
+        private readonly Dictionary<int, Action<bool>> _pendingPermissions = new Dictionary<int, Action<bool>>();
+        private readonly Dictionary<int, string> _pendingPermissionHosts = new Dictionary<int, string>();
+        private readonly Dictionary<int, string> _pendingPermissionKinds = new Dictionary<int, string>();
+
+        public MainForm() : this(false, null, null)
         {
-            get { return _webView; }
         }
 
-        public string Title
+        public MainForm(bool isPrivateWindow, string startupArgumentUrl, CoreWebView2Environment sharedEnvironment)
         {
-            get { return string.IsNullOrEmpty(_title) ? "New Tab" : _title; }
-        }
+            _isPrivateWindow = isPrivateWindow;
+            _startupArgumentUrl = startupArgumentUrl;
+            _environment = sharedEnvironment;
 
-        public string CurrentUrl
-        {
-            get { return _currentUrl; }
-        }
-
-        public string FaviconUrl
-        {
-            get { return _faviconUrl ?? ""; }
-        }
-
-        public bool IsLoading
-        {
-            get { return _isLoading; }
-        }
-
-        public bool IsPinned
-        {
-            get { return _isPinned; }
-            set { _isPinned = value; }
-        }
-
-        public bool IsPlayingAudio
-        {
-            get
+            try
             {
-                try
-                {
-                    return _isInitialized && _webView.CoreWebView2 != null && _webView.CoreWebView2.IsDocumentPlayingAudio;
-                }
-                catch
-                {
-                    return false;
-                }
+                _settings = Settings.Load();
+                _securityManager = new SecurityManager(_settings);
+                _adBlocker = new AdBlocker(_settings, ShowStatusMessage);
+
+                BuildUserInterface();
+                OpenWindows.Add(this);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("UI initialization error: " + ex.Message, BrowserName);
             }
         }
 
-        public bool IsMuted
+        private void BuildUserInterface()
         {
-            get
+            Text = _isPrivateWindow ? (BrowserName + " (Private)") : BrowserName;
+            Size = new Size(1340, 860);
+            MinimumSize = new Size(720, 480);
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Color.FromArgb(27, 28, 31);
+            ForeColor = Color.FromArgb(232, 232, 234);
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
+            KeyPreview = true;
+            AllowDrop = true;
+
+            DragEnter += OnFormDragEnter;
+            DragDrop += OnFormDragDrop;
+
+            // Main content panel holds all tab WebView2 controls
+            _contentPanel = new Panel();
+            _contentPanel.Dock = DockStyle.Fill;
+            _contentPanel.BackColor = Color.FromArgb(27, 28, 31);
+
+            // Sidebar container (can be docked left or shown as a slide-in overlay)
+            _sidebarHost = new Panel();
+            _sidebarHost.Width = _settings.SidebarWidth;
+            _sidebarHost.Dock = DockStyle.Left;
+            _sidebarHost.BackColor = Color.FromArgb(27, 28, 31);
+
+            _sidebarWebView = new WebView2();
+            _sidebarWebView.Dock = DockStyle.Fill;
+            _sidebarWebView.DefaultBackgroundColor = Color.FromArgb(27, 28, 31);
+            _sidebarWebView.AllowExternalDrop = false;
+            _sidebarWebView.KeyDown += OnSidebarKeyDown;
+            _sidebarHost.Controls.Add(_sidebarWebView);
+
+            // Draggable 4px right-edge resize splitter for the sidebar (200px to 400px)
+            _resizeGrip = new Panel();
+            _resizeGrip.Width = 4;
+            _resizeGrip.Dock = DockStyle.Left;
+            _resizeGrip.BackColor = Color.FromArgb(37, 38, 43);
+            _resizeGrip.Cursor = Cursors.SizeWE;
+            _resizeGrip.MouseDown += OnResizeGripMouseDown;
+            _resizeGrip.MouseMove += OnResizeGripMouseMove;
+            _resizeGrip.MouseUp += OnResizeGripMouseUp;
+
+            // Minimal bottom status bar (auto-hides when idle, shows messages when needed)
+            _statusBar = new Panel();
+            _statusBar.Dock = DockStyle.Bottom;
+            _statusBar.Height = 20;
+            _statusBar.BackColor = Color.FromArgb(27, 28, 31);
+            _statusBar.Padding = new Padding(8, 1, 8, 1);
+            _statusBar.Visible = false;
+
+            _statusLabel = new Label();
+            _statusLabel.Dock = DockStyle.Fill;
+            _statusLabel.ForeColor = Color.FromArgb(154, 156, 163);
+            _statusLabel.Font = new Font("Segoe UI", 8.25f, FontStyle.Regular);
+            _statusLabel.TextAlign = ContentAlignment.MiddleLeft;
+            _statusBar.Controls.Add(_statusLabel);
+
+            Controls.Add(_contentPanel);
+            Controls.Add(_resizeGrip);
+            Controls.Add(_sidebarHost);
+            Controls.Add(_statusBar);
+
+            ApplySidebarDockState();
+
+            // Status bar auto-hide timer
+            _statusClearTimer = new Timer();
+            _statusClearTimer.Interval = 4500;
+            _statusClearTimer.Tick += delegate
             {
-                try
+                _statusClearTimer.Stop();
+                if (_statusBar != null)
                 {
-                    return _isInitialized && _webView.CoreWebView2 != null && _webView.CoreWebView2.IsMuted;
+                    _statusBar.Visible = false;
                 }
-                catch
-                {
-                    return false;
-                }
+            };
+
+            // 5-minute background tab suspender timer
+            _suspendCheckTimer = new Timer();
+            _suspendCheckTimer.Interval = 30000;
+            _suspendCheckTimer.Tick += OnSuspendCheckTimerTick;
+            _suspendCheckTimer.Start();
+
+            // 100ms cursor position timer for hover-reveal when the sidebar is collapsed
+            _hoverRevealTimer = new Timer();
+            _hoverRevealTimer.Interval = 100;
+            _hoverRevealTimer.Tick += OnHoverRevealTimerTick;
+            _hoverRevealTimer.Start();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try
+            {
+                bool useDark = (_settings == null) || _settings.IsEffectiveDarkMode();
+                NativeMethods.ApplyWindowTheme(Handle, useDark);
+            }
+            catch
+            {
             }
         }
 
-        public bool CanGoBack
+        protected override async void OnLoad(EventArgs e)
         {
-            get
-            {
-                try
-                {
-                    return _isInitialized && _webView.CoreWebView2 != null && _webView.CoreWebView2.CanGoBack;
-                }
-                catch
-                {
-                    return false;
-                }
-            }
+            base.OnLoad(e);
+            await InitializeBrowserEnvironmentAsync();
         }
 
-        public bool CanGoForward
-        {
-            get
-            {
-                try
-                {
-                    return _isInitialized && _webView.CoreWebView2 != null && _webView.CoreWebView2.CanGoForward;
-                }
-                catch
-                {
-                    return false;
-                }
-            }
-        }
-
-        public BrowserTab(
-            MainForm mainForm,
-            CoreWebView2Environment environment,
-            AdBlocker adBlocker,
-            SecurityManager securityManager,
-            Settings settings,
-            string initialUrl,
-            bool isPrivate,
-            bool isPinned)
-        {
-            Id = _nextId++;
-            _mainForm = mainForm;
-            _environment = environment;
-            _adBlocker = adBlocker;
-            _securityManager = securityManager;
-            _settings = settings;
-            _isPrivate = isPrivate;
-            _isPinned = isPinned;
-            _initialUrl = string.IsNullOrWhiteSpace(initialUrl) ? MainForm.NewTabUrl : initialUrl;
-            _currentUrl = _initialUrl;
-
-            _webView = new WebView2();
-            _webView.Dock = DockStyle.Fill;
-            _webView.DefaultBackgroundColor = System.Drawing.Color.FromArgb(27, 28, 31);
-            _webView.AllowExternalDrop = false;
-        }
-
-        public async Task InitializeAsync()
+        protected override async void OnFormClosing(FormClosingEventArgs e)
         {
             try
             {
-                if (_isPrivate)
+                OpenWindows.Remove(this);
+
+                // Save open tabs and pinned tabs if this is the main normal window
+                if (!_isPrivateWindow && _settings != null)
                 {
-                    CoreWebView2ControllerOptions controllerOptions = _environment.CreateCoreWebView2ControllerOptions();
-                    controllerOptions.IsInPrivateModeEnabled = true;
-                    await _webView.EnsureCoreWebView2Async(_environment, controllerOptions);
+                    _settings.PinnedUrls.Clear();
+                    _settings.SessionUrls.Clear();
+
+                    for (int i = 0; i < _tabs.Count; i++)
+                    {
+                        BrowserTab t = _tabs[i];
+                        if (t == null || string.IsNullOrWhiteSpace(t.CurrentUrl))
+                        {
+                            continue;
+                        }
+
+                        if (t.IsPinned)
+                        {
+                            _settings.PinnedUrls.Add(t.CurrentUrl);
+                        }
+                        else if (_settings.ReopenPreviousTabs &&
+                                 !t.CurrentUrl.StartsWith("https://app.browser/warning.html", StringComparison.OrdinalIgnoreCase))
+                        {
+                            _settings.SessionUrls.Add(t.CurrentUrl);
+                        }
+                    }
+
+                    _settings.Save();
+
+                    if (_settings.ClearOnExit && _activeTab != null)
+                    {
+                        await _activeTab.ClearBrowsingDataAsync("cookies_cache");
+                    }
                 }
-                else
+            }
+            catch
+            {
+            }
+
+            base.OnFormClosing(e);
+        }
+
+        private async Task InitializeBrowserEnvironmentAsync()
+        {
+            try
+            {
+                string version = null;
+                try
                 {
-                    await _webView.EnsureCoreWebView2Async(_environment);
+                    version = CoreWebView2Environment.GetAvailableBrowserVersionString();
+                }
+                catch
+                {
+                    version = null;
                 }
 
-                if (_isDisposed || _webView.CoreWebView2 == null)
+                if (string.IsNullOrEmpty(version))
+                {
+                    ShowMissingWebView2RuntimeMessage();
+                    return;
+                }
+
+                if (_environment == null)
+                {
+                    string userDataFolder = Path.Combine(Settings.GetAppDataDirectory(), "UserData");
+                    Directory.CreateDirectory(userDataFolder);
+
+                    CoreWebView2EnvironmentOptions options = _securityManager.CreateEnvironmentOptions();
+                    _environment = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
+                }
+
+                await InitializeSidebarWebViewAsync();
+                OpenStartupTabs();
+            }
+            catch (WebView2RuntimeNotFoundException)
+            {
+                ShowMissingWebView2RuntimeMessage();
+            }
+            catch (Exception ex)
+            {
+                ShowStatusMessage("Startup error: " + ex.Message);
+            }
+        }
+
+        private async Task InitializeSidebarWebViewAsync()
+        {
+            try
+            {
+                await _sidebarWebView.EnsureCoreWebView2Async(_environment);
+                CoreWebView2 core = _sidebarWebView.CoreWebView2;
+                if (core == null)
                 {
                     return;
                 }
 
-                _isInitialized = true;
-                CoreWebView2 core = _webView.CoreWebView2;
+                BrowserTab.AttachControllerAcceleratorHandler(_sidebarWebView, OnSidebarAcceleratorKeyPressed);
 
-                // Map local ui/ folder to https://app.browser/ and wallpaper folder to https://wallpaper.browser/
                 string uiFolder = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ui");
                 if (Directory.Exists(uiFolder))
                 {
@@ -187,368 +308,1280 @@ namespace Veloce
                         CoreWebView2HostResourceAccessKind.Allow);
                 }
 
-                string wallpaperFolder = Settings.GetWallpaperDirectory();
-                if (Directory.Exists(wallpaperFolder))
+                core.Settings.IsStatusBarEnabled = false;
+                core.Settings.AreDefaultContextMenusEnabled = false;
+                core.Settings.IsZoomControlEnabled = false;
+
+                core.WebMessageReceived += OnSidebarWebMessageReceived;
+                core.NavigationCompleted += delegate
                 {
-                    core.SetVirtualHostNameToFolderMapping(
-                        "wallpaper.browser",
-                        wallpaperFolder,
-                        CoreWebView2HostResourceAccessKind.Allow);
-                }
+                    _sidebarReady = true;
+                    PushFullStateToSidebar();
+                };
 
-                // Apply security, tracking prevention, SmartScreen, GPC, and PDF toolbar settings
-                await _securityManager.ApplyToWebViewAsync(core);
-
-                // Initialize uBlock Origin Lite and fallback ad blocker
-                await _adBlocker.EnsureInitializedAsync(core);
-                _adBlocker.AttachToWebView(core);
-
-                // Intercept keyboard shortcuts even when the web page has focus
-                _webView.AcceleratorKeyPressed += OnAcceleratorKeyPressed;
-
-                // Wire up browser events
-                core.NavigationStarting += OnNavigationStarting;
-                core.NavigationCompleted += OnNavigationCompleted;
-                core.SourceChanged += OnSourceChanged;
-                core.HistoryChanged += OnHistoryChanged;
-                core.DocumentTitleChanged += OnDocumentTitleChanged;
-                core.FaviconChanged += OnFaviconChanged;
-                core.IsDocumentPlayingAudioChanged += OnAudioStateChanged;
-                core.IsMutedChanged += OnAudioStateChanged;
-                core.NewWindowRequested += OnNewWindowRequested;
-                core.ContainsFullScreenElementChanged += OnContainsFullScreenElementChanged;
-                core.DownloadStarting += OnDownloadStarting;
-                core.ServerCertificateErrorDetected += OnServerCertificateErrorDetected;
-                core.PermissionRequested += OnPermissionRequested;
-                core.ContextMenuRequested += OnContextMenuRequested;
-                core.WebMessageReceived += OnWebMessageReceived;
-
-                Navigate(_initialUrl);
+                core.Navigate(SidebarUrl);
             }
             catch (Exception ex)
             {
-                _mainForm.ShowStatusMessage("Tab initialization error: " + ex.Message);
+                ShowStatusMessage("Sidebar initialization error: " + ex.Message);
             }
         }
 
-        public void ApplyUpdatedSettings()
+        private void OpenStartupTabs()
         {
             try
             {
-                if (_isInitialized && _webView.CoreWebView2 != null)
+                bool openedAny = false;
+
+                if (!_isPrivateWindow && _settings != null)
                 {
-                    Task t = _securityManager.ApplyToWebViewAsync(_webView.CoreWebView2);
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        // Sends a JSON state message to internal pages (newtab.html, settings.html, warning.html)
-        public void PostInternalJsonMessage(string json)
-        {
-            try
-            {
-                if (!_isInitialized || _webView == null || _webView.CoreWebView2 == null)
-                {
-                    return;
-                }
-
-                string src = _webView.CoreWebView2.Source ?? _currentUrl ?? "";
-                if (src.StartsWith("https://app.browser/", StringComparison.OrdinalIgnoreCase))
-                {
-                    _webView.CoreWebView2.PostWebMessageAsJson(json);
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        // Navigates to a URL or searches with the selected search engine (Google, Yandex, Brave)
-        public void Navigate(string rawInput)
-        {
-            try
-            {
-                if (string.IsNullOrWhiteSpace(rawInput))
-                {
-                    return;
-                }
-
-                string targetUrl = ResolveInputToUrl(rawInput.Trim(), _settings);
-
-                // Check HTTPS-First upgrade before navigating
-                string upgradedUrl;
-                string upgradeHost;
-                if (_securityManager != null && _securityManager.ShouldUpgradeToHttps(targetUrl, out upgradedUrl, out upgradeHost))
-                {
-                    _pendingHttpsUpgradeOriginalHttpUrl = targetUrl;
-                    _pendingHttpsUpgradeTargetHttpsUrl = upgradedUrl;
-                    targetUrl = upgradedUrl;
-                }
-                else
-                {
-                    _pendingHttpsUpgradeOriginalHttpUrl = null;
-                    _pendingHttpsUpgradeTargetHttpsUrl = null;
-                }
-
-                _currentUrl = targetUrl;
-
-                if (_isInitialized && _webView.CoreWebView2 != null)
-                {
-                    _webView.CoreWebView2.Navigate(targetUrl);
-                }
-            }
-            catch (Exception ex)
-            {
-                _mainForm.ShowStatusMessage("Navigation error: " + ex.Message);
-            }
-        }
-
-        public static string ResolveInputToUrl(string input, Settings settings)
-        {
-            if (string.IsNullOrWhiteSpace(input))
-            {
-                return MainForm.NewTabUrl;
-            }
-
-            // Local file path support (for Ctrl+O, drag-and-drop, or command-line PDF open)
-            if (input.Length >= 3 && char.IsLetter(input[0]) && input[1] == ':' && (input[2] == '\\' || input[2] == '/') && File.Exists(input))
-            {
-                return new Uri(input).AbsoluteUri;
-            }
-
-            if (input.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                input.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-                input.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase) ||
-                input.StartsWith("edge://", StringComparison.OrdinalIgnoreCase) ||
-                input.StartsWith("about:", StringComparison.OrdinalIgnoreCase) ||
-                input.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
-            {
-                return input;
-            }
-
-            bool hasSpace = input.IndexOf(' ') >= 0;
-            bool hasDot = input.IndexOf('.') > 0 && !input.EndsWith(".", StringComparison.Ordinal);
-            bool isLocalhost = input.StartsWith("localhost", StringComparison.OrdinalIgnoreCase);
-
-            IPAddress dummyIp;
-            string hostPart = input;
-            int slashIdx = hostPart.IndexOf('/');
-            if (slashIdx > 0) hostPart = hostPart.Substring(0, slashIdx);
-            int colonIdx = hostPart.IndexOf(':');
-            if (colonIdx > 0) hostPart = hostPart.Substring(0, colonIdx);
-            bool isIp = IPAddress.TryParse(hostPart, out dummyIp);
-
-            if (!hasSpace && (hasDot || isLocalhost || isIp))
-            {
-                if (isLocalhost || isIp)
-                {
-                    return "http://" + input;
-                }
-                return "https://" + input;
-            }
-
-            if (settings != null)
-            {
-                return settings.GetSearchUrl(input);
-            }
-
-            return "https://www.google.com/search?q=" + Uri.EscapeDataString(input);
-        }
-
-        public void ToggleMute()
-        {
-            try
-            {
-                if (_isInitialized && _webView.CoreWebView2 != null)
-                {
-                    _webView.CoreWebView2.IsMuted = !_webView.CoreWebView2.IsMuted;
-                    _mainForm.OnTabStateChanged(this);
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        public void OpenDevTools()
-        {
-            try
-            {
-                if (_isInitialized && _webView.CoreWebView2 != null)
-                {
-                    _webView.CoreWebView2.OpenDevToolsWindow();
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        public void OpenDefaultDownloadDialog()
-        {
-            try
-            {
-                if (_isInitialized && _webView.CoreWebView2 != null)
-                {
-                    _webView.CoreWebView2.OpenDefaultDownloadDialog();
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        public void GoBack()
-        {
-            try
-            {
-                if (CanGoBack)
-                {
-                    _webView.CoreWebView2.GoBack();
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        public void GoForward()
-        {
-            try
-            {
-                if (CanGoForward)
-                {
-                    _webView.CoreWebView2.GoForward();
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        public void Reload()
-        {
-            try
-            {
-                if (_isInitialized && _webView.CoreWebView2 != null)
-                {
-                    _webView.CoreWebView2.Reload();
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        public void Stop()
-        {
-            try
-            {
-                if (_isInitialized && _webView.CoreWebView2 != null)
-                {
-                    _webView.CoreWebView2.Stop();
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        public void AdjustZoom(double delta)
-        {
-            try
-            {
-                if (!_isInitialized || _webView == null)
-                {
-                    return;
-                }
-
-                double next = Math.Round(_webView.ZoomFactor + delta, 2);
-                if (next < 0.25) next = 0.25;
-                else if (next > 5.0) next = 5.0;
-
-                _webView.ZoomFactor = next;
-                _mainForm.ShowStatusMessage("Zoom: " + (int)Math.Round(next * 100) + "%");
-            }
-            catch
-            {
-            }
-        }
-
-        public void ResetZoom()
-        {
-            try
-            {
-                if (_isInitialized && _webView != null)
-                {
-                    _webView.ZoomFactor = 1.0;
-                    _mainForm.ShowStatusMessage("Zoom: 100%");
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        public async Task ClearBrowsingDataAsync(string scope)
-        {
-            try
-            {
-                if (!_isInitialized || _webView.CoreWebView2 == null || _webView.CoreWebView2.Profile == null)
-                {
-                    return;
-                }
-
-                CoreWebView2Profile profile = _webView.CoreWebView2.Profile;
-                if (string.Equals(scope, "cookies", StringComparison.OrdinalIgnoreCase))
-                {
-                    await profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.Cookies);
-                }
-                else if (string.Equals(scope, "cache", StringComparison.OrdinalIgnoreCase))
-                {
-                    await profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.DiskCache | CoreWebView2BrowsingDataKinds.CacheStorage);
-                }
-                else if (string.Equals(scope, "history", StringComparison.OrdinalIgnoreCase))
-                {
-                    await profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.BrowsingHistory | CoreWebView2BrowsingDataKinds.DownloadHistory);
-                }
-                else if (string.Equals(scope, "cookies_cache", StringComparison.OrdinalIgnoreCase))
-                {
-                    await profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.Cookies | CoreWebView2BrowsingDataKinds.DiskCache | CoreWebView2BrowsingDataKinds.CacheStorage);
-                }
-                else
-                {
-                    await profile.ClearBrowsingDataAsync();
-                }
-
-                _mainForm.ShowStatusMessage("Browsing data cleared.");
-            }
-            catch (Exception ex)
-            {
-                _mainForm.ShowStatusMessage("Clear data error: " + ex.Message);
-            }
-        }
-
-        public void SetActiveState(bool isActive)
-        {
-            try
-            {
-                if (isActive)
-                {
-                    _backgroundSinceUtc = DateTime.MaxValue;
-                    if (_isInitialized && _webView.CoreWebView2 != null && _webView.CoreWebView2.IsSuspended)
+                    // 1. Reopen pinned tabs
+                    for (int i = 0; i < _settings.PinnedUrls.Count; i++)
                     {
-                        _webView.CoreWebView2.Resume();
+                        string pinnedUrl = _settings.PinnedUrls[i];
+                        if (!string.IsNullOrWhiteSpace(pinnedUrl))
+                        {
+                            CreateNewTab(pinnedUrl, !openedAny, true);
+                            openedAny = true;
+                        }
+                    }
+
+                    // 2. Restore previous session tabs if enabled
+                    if (_settings.ReopenPreviousTabs)
+                    {
+                        for (int i = 0; i < _settings.SessionUrls.Count; i++)
+                        {
+                            string sessionUrl = _settings.SessionUrls[i];
+                            if (!string.IsNullOrWhiteSpace(sessionUrl))
+                            {
+                                CreateNewTab(sessionUrl, !openedAny, false);
+                                openedAny = true;
+                            }
+                        }
+                    }
+                }
+
+                // 3. Open command-line argument file/URL if provided
+                if (!string.IsNullOrWhiteSpace(_startupArgumentUrl))
+                {
+                    string resolved = BrowserTab.ResolveInputToUrl(_startupArgumentUrl, _settings);
+                    CreateNewTab(resolved, true, false);
+                    openedAny = true;
+                }
+
+                // 4. Otherwise open the local New Tab page
+                if (!openedAny)
+                {
+                    CreateNewTab(NewTabUrl, true, false);
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowStatusMessage("Startup tab error: " + ex.Message);
+            }
+        }
+
+        private void ShowMissingWebView2RuntimeMessage()
+        {
+            try
+            {
+                DialogResult result = MessageBox.Show(
+                    "Microsoft Edge WebView2 Runtime is required to display web pages.\n\n" +
+                    "You can download it from:\n" +
+                    "https://developer.microsoft.com/microsoft-edge/webview2/\n\n" +
+                    "Click OK to open the download page in your default browser.",
+                    BrowserName + " - WebView2 Runtime Missing",
+                    MessageBoxButtons.OKCancel,
+                    MessageBoxIcon.Warning);
+
+                if (result == DialogResult.OK)
+                {
+                    Process.Start("https://developer.microsoft.com/microsoft-edge/webview2/");
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        // Creates a new tab and syncs the vertical tab list in the sidebar
+        public void CreateNewTab(string url, bool switchToTab)
+        {
+            CreateNewTab(url, switchToTab, false);
+        }
+
+        public void CreateNewTab(string url, bool switchToTab, bool isPinned)
+        {
+            try
+            {
+                if (_environment == null)
+                {
+                    return;
+                }
+
+                string targetUrl = string.IsNullOrWhiteSpace(url) ? NewTabUrl : url;
+                BrowserTab tab = new BrowserTab(
+                    this,
+                    _environment,
+                    _adBlocker,
+                    _securityManager,
+                    _settings,
+                    targetUrl,
+                    _isPrivateWindow,
+                    isPinned);
+
+                if (isPinned)
+                {
+                    // Insert pinned tabs together at the front of the list
+                    int insertIdx = 0;
+                    while (insertIdx < _tabs.Count && _tabs[insertIdx].IsPinned)
+                    {
+                        insertIdx++;
+                    }
+                    _tabs.Insert(insertIdx, tab);
+                }
+                else
+                {
+                    _tabs.Add(tab);
+                }
+
+                _contentPanel.Controls.Add(tab.Control);
+
+                if (switchToTab || _activeTab == null)
+                {
+                    SwitchToTab(tab);
+                }
+                else
+                {
+                    tab.Control.Visible = false;
+                    tab.SetActiveState(false);
+                    PushFullStateToSidebar();
+                }
+
+                Task initTask = tab.InitializeAsync();
+            }
+            catch (Exception ex)
+            {
+                ShowStatusMessage("Could not create tab: " + ex.Message);
+            }
+        }
+
+        public void SwitchToTab(BrowserTab targetTab)
+        {
+            try
+            {
+                if (targetTab == null || !_tabs.Contains(targetTab))
+                {
+                    return;
+                }
+
+                _activeTab = targetTab;
+
+                for (int i = 0; i < _tabs.Count; i++)
+                {
+                    BrowserTab t = _tabs[i];
+                    bool isCurrent = (t == targetTab);
+                    t.Control.Visible = isCurrent;
+                    t.SetActiveState(isCurrent);
+                }
+
+                targetTab.Control.BringToFront();
+                if (_isSidebarOverlayActive)
+                {
+                    _sidebarHost.BringToFront();
+                }
+
+                Text = _activeTab.Title + (_isPrivateWindow ? (" - " + BrowserName + " (Private)") : (" - " + BrowserName));
+                PushFullStateToSidebar();
+            }
+            catch (Exception ex)
+            {
+                ShowStatusMessage("Tab switch error: " + ex.Message);
+            }
+        }
+
+        public void CloseTab(BrowserTab tab)
+        {
+            try
+            {
+                if (tab == null || !_tabs.Contains(tab))
+                {
+                    return;
+                }
+
+                if (!_isPrivateWindow && !string.IsNullOrWhiteSpace(tab.CurrentUrl))
+                {
+                    _closedTabUrls.Push(tab.CurrentUrl);
+                }
+
+                int index = _tabs.IndexOf(tab);
+                _tabs.Remove(tab);
+
+                if (tab.Control != null)
+                {
+                    _contentPanel.Controls.Remove(tab.Control);
+                }
+
+                tab.Dispose();
+
+                if (_tabs.Count == 0)
+                {
+                    Close();
+                    return;
+                }
+
+                if (_activeTab == tab)
+                {
+                    int nextIndex = Math.Min(index, _tabs.Count - 1);
+                    SwitchToTab(_tabs[nextIndex]);
+                }
+                else
+                {
+                    PushFullStateToSidebar();
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowStatusMessage("Close tab error: " + ex.Message);
+            }
+        }
+
+        public void CloseOtherTabs(BrowserTab keepTab)
+        {
+            try
+            {
+                if (keepTab == null || !_tabs.Contains(keepTab))
+                {
+                    return;
+                }
+
+                for (int i = _tabs.Count - 1; i >= 0; i--)
+                {
+                    BrowserTab t = _tabs[i];
+                    if (t != keepTab && !t.IsPinned)
+                    {
+                        if (!_isPrivateWindow && !string.IsNullOrWhiteSpace(t.CurrentUrl))
+                        {
+                            _closedTabUrls.Push(t.CurrentUrl);
+                        }
+                        _tabs.RemoveAt(i);
+                        if (t.Control != null)
+                        {
+                            _contentPanel.Controls.Remove(t.Control);
+                        }
+                        t.Dispose();
+                    }
+                }
+
+                SwitchToTab(keepTab);
+            }
+            catch
+            {
+            }
+        }
+
+        public void ReopenClosedTab()
+        {
+            try
+            {
+                if (_closedTabUrls.Count > 0)
+                {
+                    string lastUrl = _closedTabUrls.Pop();
+                    CreateNewTab(lastUrl, true, false);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        public void CycleTabs(int direction)
+        {
+            try
+            {
+                if (_tabs.Count <= 1 || _activeTab == null)
+                {
+                    return;
+                }
+
+                int currentIndex = _tabs.IndexOf(_activeTab);
+                int nextIndex = (currentIndex + direction + _tabs.Count) % _tabs.Count;
+                SwitchToTab(_tabs[nextIndex]);
+            }
+            catch
+            {
+            }
+        }
+
+        public void SwitchToTabIndex(int index)
+        {
+            try
+            {
+                if (index >= 0 && index < _tabs.Count)
+                {
+                    SwitchToTab(_tabs[index]);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private BrowserTab FindTabById(int id)
+        {
+            for (int i = 0; i < _tabs.Count; i++)
+            {
+                if (_tabs[i].Id == id)
+                {
+                    return _tabs[i];
+                }
+            }
+            return null;
+        }
+
+        public void OnTabStateChanged(BrowserTab tab)
+        {
+            try
+            {
+                if (InvokeRequired)
+                {
+                    BeginInvoke(new Action<BrowserTab>(OnTabStateChanged), tab);
+                    return;
+                }
+
+                if (tab == _activeTab && _activeTab != null)
+                {
+                    Text = _activeTab.Title + (_isPrivateWindow ? (" - " + BrowserName + " (Private)") : (" - " + BrowserName));
+                }
+
+                PushFullStateToSidebar();
+            }
+            catch
+            {
+            }
+        }
+
+        // Sends complete current tab, navigation, security, and theme state to ui/sidebar.html
+        public void PushFullStateToSidebar()
+        {
+            try
+            {
+                if (!_sidebarReady || _sidebarWebView == null || _sidebarWebView.CoreWebView2 == null)
+                {
+                    return;
+                }
+
+                string activeUrl = (_activeTab != null) ? (_activeTab.CurrentUrl ?? "") : "";
+                string activeHost = "";
+                bool isSecure = true;
+
+                if (activeUrl.StartsWith("https://app.browser/warning.html", StringComparison.OrdinalIgnoreCase))
+                {
+                    isSecure = false;
+                    activeHost = "Security Warning";
+                }
+                else if (activeUrl.StartsWith("https://app.browser/", StringComparison.OrdinalIgnoreCase))
+                {
+                    isSecure = true;
+                    activeHost = BrowserName;
+                }
+                else
+                {
+                    Uri uri;
+                    if (Uri.TryCreate(activeUrl, UriKind.Absolute, out uri))
+                    {
+                        activeHost = uri.Host;
+                        isSecure = string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase) ||
+                                   string.Equals(uri.Scheme, "chrome-extension", StringComparison.OrdinalIgnoreCase) ||
+                                   string.Equals(uri.Scheme, "file", StringComparison.OrdinalIgnoreCase);
+                        if (!string.IsNullOrEmpty(activeHost) &&
+                            _securityManager != null &&
+                            _securityManager.IsCertificateErrorAllowedForHost(activeHost))
+                        {
+                            isSecure = false;
+                        }
+                    }
+                }
+
+                bool adblockSiteOn = (_adBlocker == null) || _adBlocker.IsAdBlockEnabledForHost(activeHost);
+                string sitePermsJson = (_settings != null) ? _settings.BuildSitePermissionsJson(activeHost) : "{}";
+
+                StringBuilder sb = new StringBuilder();
+                sb.Append("{");
+                sb.Append("\"type\":\"state\",");
+                sb.Append("\"isPrivate\":").Append(_isPrivateWindow ? "true" : "false").Append(",");
+                sb.Append("\"searchEngine\":\"").Append(Settings.JsonEscape(Settings.NormalizeSearchEngine(_settings.SearchEngine))).Append("\",");
+                sb.Append("\"theme\":\"").Append(Settings.JsonEscape(_settings.Theme)).Append("\",");
+                sb.Append("\"effectiveDark\":").Append(_settings.IsEffectiveDarkMode() ? "true" : "false").Append(",");
+                sb.Append("\"collapsed\":").Append(_settings.SidebarCollapsed ? "true" : "false").Append(",");
+                sb.Append("\"activeTabId\":").Append(_activeTab != null ? _activeTab.Id : -1).Append(",");
+                sb.Append("\"activeUrl\":\"").Append(Settings.JsonEscape(activeUrl)).Append("\",");
+                sb.Append("\"activeHost\":\"").Append(Settings.JsonEscape(activeHost)).Append("\",");
+                sb.Append("\"isSecure\":").Append(isSecure ? "true" : "false").Append(",");
+                sb.Append("\"canGoBack\":").Append((_activeTab != null && _activeTab.CanGoBack) ? "true" : "false").Append(",");
+                sb.Append("\"canGoForward\":").Append((_activeTab != null && _activeTab.CanGoForward) ? "true" : "false").Append(",");
+                sb.Append("\"isLoading\":").Append((_activeTab != null && _activeTab.IsLoading) ? "true" : "false").Append(",");
+                sb.Append("\"adblockEnabled\":").Append(adblockSiteOn ? "true" : "false").Append(",");
+                sb.Append("\"permissions\":").Append(sitePermsJson).Append(",");
+
+                sb.Append("\"tabs\":[");
+                for (int i = 0; i < _tabs.Count; i++)
+                {
+                    BrowserTab t = _tabs[i];
+                    if (i > 0) sb.Append(",");
+                    sb.Append("{");
+                    sb.Append("\"id\":").Append(t.Id).Append(",");
+                    sb.Append("\"title\":\"").Append(Settings.JsonEscape(t.Title)).Append("\",");
+                    sb.Append("\"url\":\"").Append(Settings.JsonEscape(t.CurrentUrl)).Append("\",");
+                    sb.Append("\"favicon\":\"").Append(Settings.JsonEscape(t.FaviconUrl)).Append("\",");
+                    sb.Append("\"pinned\":").Append(t.IsPinned ? "true" : "false").Append(",");
+                    sb.Append("\"loading\":").Append(t.IsLoading ? "true" : "false").Append(",");
+                    sb.Append("\"playingAudio\":").Append(t.IsPlayingAudio ? "true" : "false").Append(",");
+                    sb.Append("\"muted\":").Append(t.IsMuted ? "true" : "false");
+                    sb.Append("}");
+                }
+                sb.Append("]");
+                sb.Append("}");
+
+                _sidebarWebView.CoreWebView2.PostWebMessageAsJson(sb.ToString());
+            }
+            catch
+            {
+            }
+        }
+
+        // Sends settings JSON to a specific internal tab (newtab.html or settings.html)
+        public void BroadcastSettingsToTab(BrowserTab tab)
+        {
+            try
+            {
+                if (tab == null || _settings == null)
+                {
+                    return;
+                }
+
+                string ver = "";
+                try
+                {
+                    if (_environment != null) ver = _environment.BrowserVersionString;
+                }
+                catch
+                {
+                }
+
+                string wpUrl = "";
+                if (!string.IsNullOrWhiteSpace(_settings.WallpaperFile))
+                {
+                    string wpFull = Path.Combine(Settings.GetWallpaperDirectory(), _settings.WallpaperFile);
+                    if (File.Exists(wpFull))
+                    {
+                        wpUrl = "https://wallpaper.browser/" + Uri.EscapeDataString(_settings.WallpaperFile) + "?t=" + DateTime.UtcNow.Ticks;
+                    }
+                }
+
+                string json = _settings.ToJson(ver, wpUrl);
+                tab.PostInternalJsonMessage(json);
+            }
+            catch
+            {
+            }
+        }
+
+        // Synchronizes settings and search engine across all open windows, sidebars, newtab pages, and settings tabs
+        public static void BroadcastSettingsAllWindows(Settings updatedSettings)
+        {
+            try
+            {
+                for (int w = 0; w < OpenWindows.Count; w++)
+                {
+                    MainForm win = OpenWindows[w];
+                    if (win == null || win.IsDisposed)
+                    {
+                        continue;
+                    }
+
+                    win._settings = updatedSettings;
+                    NativeMethods.ApplyWindowTheme(win.Handle, updatedSettings.IsEffectiveDarkMode());
+                    win.PushFullStateToSidebar();
+
+                    for (int i = 0; i < win._tabs.Count; i++)
+                    {
+                        win._tabs[i].ApplyUpdatedSettings();
+                        win.BroadcastSettingsToTab(win._tabs[i]);
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        // Displays a non-blocking "Pop-up blocked" banner inside the sidebar with an "Allow for this site" button
+        public void NotifyPopupBlocked(string host, string blockedUrl)
+        {
+            try
+            {
+                if (InvokeRequired)
+                {
+                    BeginInvoke(new Action<string, string>(NotifyPopupBlocked), host, blockedUrl);
+                    return;
+                }
+
+                if (!_sidebarReady || _sidebarWebView == null || _sidebarWebView.CoreWebView2 == null)
+                {
+                    return;
+                }
+
+                string json = "{\"type\":\"popupBlocked\",\"host\":\"" + Settings.JsonEscape(host ?? "") +
+                              "\",\"url\":\"" + Settings.JsonEscape(blockedUrl ?? "") + "\"}";
+                _sidebarWebView.CoreWebView2.PostWebMessageAsJson(json);
+            }
+            catch
+            {
+            }
+        }
+
+        // Displays a modern permission request card inside the sidebar ("example.com wants to use your camera — Allow / Block")
+        public void PromptSitePermission(string host, string permissionKind, string displayLabel, Action<bool> callback)
+        {
+            try
+            {
+                if (InvokeRequired)
+                {
+                    BeginInvoke(new Action<string, string, string, Action<bool>>(PromptSitePermission), host, permissionKind, displayLabel, callback);
+                    return;
+                }
+
+                int promptId = _nextPermissionPromptId++;
+                _pendingPermissions[promptId] = callback;
+                _pendingPermissionHosts[promptId] = host ?? "";
+                _pendingPermissionKinds[promptId] = permissionKind ?? "";
+
+                // Ensure sidebar is visible if collapsed so user sees the prompt
+                if (_settings.SidebarCollapsed && !_isSidebarOverlayActive)
+                {
+                    ShowSidebarOverlay(false);
+                }
+
+                if (_sidebarReady && _sidebarWebView != null && _sidebarWebView.CoreWebView2 != null)
+                {
+                    string json = "{\"type\":\"permissionPrompt\",\"id\":" + promptId +
+                                  ",\"host\":\"" + Settings.JsonEscape(host ?? "This site") +
+                                  "\",\"permission\":\"" + Settings.JsonEscape(displayLabel ?? "access a feature") + "\"}";
+                    _sidebarWebView.CoreWebView2.PostWebMessageAsJson(json);
+                }
+                else
+                {
+                    callback(false);
+                }
+            }
+            catch
+            {
+                try { callback(false); } catch { }
+            }
+        }
+
+        private void OnSidebarWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            try
+            {
+                string msg = e.TryGetWebMessageAsString();
+                if (!string.IsNullOrEmpty(msg))
+                {
+                    HandleCommandString(null, msg);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        public void HandleInternalPageMessage(BrowserTab sourceTab, string message)
+        {
+            HandleCommandString(sourceTab, message);
+        }
+
+        // Handles all "command|arg1|arg2" messages sent from sidebar.html, newtab.html, settings.html, and warning.html
+        private async void HandleCommandString(BrowserTab sourceTab, string rawMessage)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(rawMessage))
+                {
+                    return;
+                }
+
+                string[] parts = rawMessage.Split('|');
+                string cmd = parts[0];
+                string arg1 = parts.Length > 1 ? parts[1] : "";
+                string arg2 = parts.Length > 2 ? parts[2] : "";
+                string arg3 = parts.Length > 3 ? parts[3] : "";
+
+                if (cmd == "nav")
+                {
+                    if (_activeTab != null)
+                    {
+                        _activeTab.Navigate(arg1);
+                        _activeTab.Control.Focus();
+                    }
+                    if (_isSidebarOverlayActive)
+                    {
+                        HideSidebarOverlay();
+                    }
+                }
+                else if (cmd == "back")
+                {
+                    if (_activeTab != null) _activeTab.GoBack();
+                }
+                else if (cmd == "forward")
+                {
+                    if (_activeTab != null) _activeTab.GoForward();
+                }
+                else if (cmd == "reload")
+                {
+                    if (_activeTab != null)
+                    {
+                        if (_activeTab.IsLoading) _activeTab.Stop();
+                        else _activeTab.Reload();
+                    }
+                }
+                else if (cmd == "toggleSidebar")
+                {
+                    ToggleSidebarCollapsed();
+                }
+                else if (cmd == "setSearchEngine")
+                {
+                    _settings.SearchEngine = Settings.NormalizeSearchEngine(arg1);
+                    _settings.Save();
+                    BroadcastSettingsAllWindows(_settings);
+                }
+                else if (cmd == "newTab")
+                {
+                    string target = string.IsNullOrWhiteSpace(arg1) ? NewTabUrl : arg1;
+                    CreateNewTab(target, true, false);
+                }
+                else if (cmd == "selectTab")
+                {
+                    int id;
+                    if (int.TryParse(arg1, out id))
+                    {
+                        BrowserTab t = FindTabById(id);
+                        if (t != null) SwitchToTab(t);
+                    }
+                }
+                else if (cmd == "closeTab")
+                {
+                    int id;
+                    if (int.TryParse(arg1, out id))
+                    {
+                        BrowserTab t = FindTabById(id);
+                        if (t != null) CloseTab(t);
+                    }
+                }
+                else if (cmd == "pinTab")
+                {
+                    int id;
+                    if (int.TryParse(arg1, out id))
+                    {
+                        BrowserTab t = FindTabById(id);
+                        if (t != null)
+                        {
+                            t.IsPinned = !t.IsPinned;
+                            ReorderPinnedTabsFirst();
+                            PushFullStateToSidebar();
+                        }
+                    }
+                }
+                else if (cmd == "muteTab")
+                {
+                    int id;
+                    if (int.TryParse(arg1, out id))
+                    {
+                        BrowserTab t = FindTabById(id);
+                        if (t != null) t.ToggleMute();
+                    }
+                }
+                else if (cmd == "duplicateTab")
+                {
+                    int id;
+                    if (int.TryParse(arg1, out id))
+                    {
+                        BrowserTab t = FindTabById(id);
+                        if (t != null) CreateNewTab(t.CurrentUrl, true, t.IsPinned);
+                    }
+                }
+                else if (cmd == "reloadTab")
+                {
+                    int id;
+                    if (int.TryParse(arg1, out id))
+                    {
+                        BrowserTab t = FindTabById(id);
+                        if (t != null) t.Reload();
+                    }
+                }
+                else if (cmd == "closeOtherTabs")
+                {
+                    int id;
+                    if (int.TryParse(arg1, out id))
+                    {
+                        BrowserTab t = FindTabById(id);
+                        if (t != null) CloseOtherTabs(t);
+                    }
+                }
+                else if (cmd == "reorderTab")
+                {
+                    int fromId, toId;
+                    if (int.TryParse(arg1, out fromId) && int.TryParse(arg2, out toId) && fromId != toId)
+                    {
+                        BrowserTab fromTab = FindTabById(fromId);
+                        BrowserTab toTab = FindTabById(toId);
+                        if (fromTab != null && toTab != null && fromTab.IsPinned == toTab.IsPinned)
+                        {
+                            _tabs.Remove(fromTab);
+                            int targetIdx = _tabs.IndexOf(toTab);
+                            _tabs.Insert(targetIdx, fromTab);
+                            PushFullStateToSidebar();
+                        }
+                    }
+                }
+                else if (cmd == "openShieldDashboard")
+                {
+                    OpenAdBlockerDashboard();
+                }
+                else if (cmd == "toggleSiteAdblock")
+                {
+                    if (!string.IsNullOrWhiteSpace(arg1) && _adBlocker != null)
+                    {
+                        _adBlocker.ToggleAdBlockForHost(arg1);
+                        PushFullStateToSidebar();
+                        if (_activeTab != null) _activeTab.Reload();
+                    }
+                }
+                else if (cmd == "resetSitePermissions")
+                {
+                    if (!string.IsNullOrWhiteSpace(arg1))
+                    {
+                        _settings.ResetPermissionsForHost(arg1);
+                        PushFullStateToSidebar();
+                        if (_activeTab != null) _activeTab.Reload();
+                    }
+                }
+                else if (cmd == "permissionDecision")
+                {
+                    int promptId;
+                    if (int.TryParse(arg1, out promptId))
+                    {
+                        bool allow = string.Equals(arg2, "allow", StringComparison.OrdinalIgnoreCase);
+                        Action<bool> cb;
+                        if (_pendingPermissions.TryGetValue(promptId, out cb))
+                        {
+                            _pendingPermissions.Remove(promptId);
+                            string host = _pendingPermissionHosts.ContainsKey(promptId) ? _pendingPermissionHosts[promptId] : "";
+                            string kind = _pendingPermissionKinds.ContainsKey(promptId) ? _pendingPermissionKinds[promptId] : "";
+                            _pendingPermissionHosts.Remove(promptId);
+                            _pendingPermissionKinds.Remove(promptId);
+
+                            if (!string.IsNullOrEmpty(host) && !string.IsNullOrEmpty(kind))
+                            {
+                                _settings.SetPermissionDecision(host, kind, allow ? "allow" : "block");
+                            }
+
+                            cb(allow);
+                            PushFullStateToSidebar();
+                        }
+                    }
+                }
+                else if (cmd == "allowPopupHost")
+                {
+                    if (!string.IsNullOrWhiteSpace(arg1))
+                    {
+                        _securityManager.AllowPopupsForHost(arg1);
+                        if (!string.IsNullOrWhiteSpace(arg2))
+                        {
+                            CreateNewTab(arg2, true, false);
+                        }
+                    }
+                }
+                else if (cmd == "openDownloads")
+                {
+                    if (_activeTab != null) _activeTab.OpenDefaultDownloadDialog();
+                }
+                else if (cmd == "openPrivateWindow")
+                {
+                    OpenNewPrivateWindow();
+                }
+                else if (cmd == "openSettings")
+                {
+                    OpenOrSwitchToSettingsTab();
+                }
+                else if (cmd == "clearData")
+                {
+                    string scope = string.IsNullOrWhiteSpace(arg1) ? "all" : arg1;
+                    if (_activeTab != null)
+                    {
+                        await _activeTab.ClearBrowsingDataAsync(scope);
+                    }
+                }
+                else if (cmd == "popupState")
+                {
+                    _isSidebarPopupOpen = string.Equals(arg1, "open", StringComparison.OrdinalIgnoreCase);
+                }
+                else if (cmd == "requestSettings")
+                {
+                    if (sourceTab != null) BroadcastSettingsToTab(sourceTab);
+                    PushFullStateToSidebar();
+                }
+                else if (cmd == "saveSetting")
+                {
+                    ApplySettingChange(arg1, arg2);
+                }
+                else if (cmd == "pickWallpaper")
+                {
+                    PickCustomWallpaper();
+                }
+                else if (cmd == "clearWallpaper")
+                {
+                    _settings.WallpaperFile = "";
+                    _settings.Save();
+                    BroadcastSettingsAllWindows(_settings);
+                }
+                else if (cmd == "addShortcut")
+                {
+                    if (!string.IsNullOrWhiteSpace(arg2) && _settings.Shortcuts.Count < 8)
+                    {
+                        string title = string.IsNullOrWhiteSpace(arg1) ? arg2 : arg1;
+                        string url = BrowserTab.ResolveInputToUrl(arg2, _settings);
+                        _settings.Shortcuts.Add(new ShortcutTile(title, url));
+                        _settings.Save();
+                        BroadcastSettingsAllWindows(_settings);
+                    }
+                }
+                else if (cmd == "removeShortcut")
+                {
+                    int idx;
+                    if (int.TryParse(arg1, out idx) && idx >= 0 && idx < _settings.Shortcuts.Count)
+                    {
+                        _settings.Shortcuts.RemoveAt(idx);
+                        _settings.Save();
+                        BroadcastSettingsAllWindows(_settings);
+                    }
+                }
+                else if (cmd == "warningGoBack")
+                {
+                    BrowserTab targetTab = sourceTab ?? _activeTab;
+                    if (targetTab != null)
+                    {
+                        if (targetTab.CanGoBack) targetTab.GoBack();
+                        else targetTab.Navigate(NewTabUrl);
+                    }
+                }
+                else if (cmd == "warningProceed")
+                {
+                    // arg1 = kind (http or cert), arg2 = host, arg3 = targetUrl
+                    BrowserTab targetTab = sourceTab ?? _activeTab;
+                    if (targetTab != null && !string.IsNullOrWhiteSpace(arg3))
+                    {
+                        if (string.Equals(arg1, "cert", StringComparison.OrdinalIgnoreCase))
+                        {
+                            _securityManager.AllowCertificateErrorForHostInSession(arg2);
+                        }
+                        else
+                        {
+                            _securityManager.AllowHttpForHostInSession(arg2);
+                        }
+                        targetTab.Navigate(arg3);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowStatusMessage("Command error: " + ex.Message);
+            }
+        }
+
+        private void ApplySettingChange(string key, string val)
+        {
+            if (_settings == null || string.IsNullOrWhiteSpace(key))
+            {
+                return;
+            }
+
+            bool bVal = string.Equals(val, "true", StringComparison.OrdinalIgnoreCase) || val == "1";
+
+            if (string.Equals(key, "searchEngine", StringComparison.OrdinalIgnoreCase))
+                _settings.SearchEngine = Settings.NormalizeSearchEngine(val);
+            else if (string.Equals(key, "theme", StringComparison.OrdinalIgnoreCase))
+                _settings.Theme = val;
+            else if (string.Equals(key, "reopenPreviousTabs", StringComparison.OrdinalIgnoreCase))
+                _settings.ReopenPreviousTabs = bVal;
+            else if (string.Equals(key, "trackingPrevention", StringComparison.OrdinalIgnoreCase))
+                _settings.TrackingPrevention = string.Equals(val, "balanced", StringComparison.OrdinalIgnoreCase) ? "balanced" : "strict";
+            else if (string.Equals(key, "smartScreenEnabled", StringComparison.OrdinalIgnoreCase))
+                _settings.SmartScreenEnabled = bVal;
+            else if (string.Equals(key, "httpsFirstEnabled", StringComparison.OrdinalIgnoreCase))
+                _settings.HttpsFirstEnabled = bVal;
+            else if (string.Equals(key, "blockPopups", StringComparison.OrdinalIgnoreCase))
+                _settings.BlockPopups = bVal;
+            else if (string.Equals(key, "webRtcLeakProtection", StringComparison.OrdinalIgnoreCase))
+                _settings.WebRtcLeakProtection = bVal;
+            else if (string.Equals(key, "blockThirdPartyCookies", StringComparison.OrdinalIgnoreCase))
+                _settings.BlockThirdPartyCookies = bVal;
+            else if (string.Equals(key, "globalPrivacyControl", StringComparison.OrdinalIgnoreCase))
+                _settings.GlobalPrivacyControl = bVal;
+            else if (string.Equals(key, "warnDangerousDownloads", StringComparison.OrdinalIgnoreCase))
+                _settings.WarnDangerousDownloads = bVal;
+            else if (string.Equals(key, "offerSavePasswords", StringComparison.OrdinalIgnoreCase))
+                _settings.OfferSavePasswords = bVal;
+            else if (string.Equals(key, "autofillForms", StringComparison.OrdinalIgnoreCase))
+                _settings.AutofillForms = bVal;
+            else if (string.Equals(key, "clearOnExit", StringComparison.OrdinalIgnoreCase))
+                _settings.ClearOnExit = bVal;
+
+            _settings.Save();
+            BroadcastSettingsAllWindows(_settings);
+        }
+
+        private void PickCustomWallpaper()
+        {
+            try
+            {
+                using (OpenFileDialog ofd = new OpenFileDialog())
+                {
+                    ofd.Title = "Choose New Tab Wallpaper Image";
+                    ofd.Filter = "Image Files (*.jpg;*.jpeg;*.png;*.webp)|*.jpg;*.jpeg;*.png;*.webp";
+                    if (ofd.ShowDialog(this) == DialogResult.OK && File.Exists(ofd.FileName))
+                    {
+                        string ext = Path.GetExtension(ofd.FileName);
+                        string targetName = "custom_wallpaper" + ext;
+                        string destPath = Path.Combine(Settings.GetWallpaperDirectory(), targetName);
+                        File.Copy(ofd.FileName, destPath, true);
+                        _settings.WallpaperFile = targetName;
+                        _settings.Save();
+                        BroadcastSettingsAllWindows(_settings);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowStatusMessage("Wallpaper error: " + ex.Message);
+            }
+        }
+
+        private void ReorderPinnedTabsFirst()
+        {
+            List<BrowserTab> pinned = new List<BrowserTab>();
+            List<BrowserTab> normal = new List<BrowserTab>();
+            for (int i = 0; i < _tabs.Count; i++)
+            {
+                if (_tabs[i].IsPinned) pinned.Add(_tabs[i]);
+                else normal.Add(_tabs[i]);
+            }
+            _tabs.Clear();
+            _tabs.AddRange(pinned);
+            _tabs.AddRange(normal);
+        }
+
+        public void OpenAdBlockerDashboard()
+        {
+            try
+            {
+                if (_adBlocker != null)
+                {
+                    string dashboardUrl = _adBlocker.GetDashboardUrl();
+                    if (!string.IsNullOrEmpty(dashboardUrl))
+                    {
+                        CreateNewTab(dashboardUrl, true, false);
+                        return;
+                    }
+                }
+
+                long count = (_adBlocker != null) ? _adBlocker.BlockedCount : 0;
+                MessageBox.Show(
+                    "Built-in 100-Domain Ad & Tracker Blocker is active.\n\n" +
+                    "Blocked ad/tracker requests this session: " + count,
+                    BrowserName + " Shield",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+            }
+            catch
+            {
+            }
+        }
+
+        public void OpenNewPrivateWindow()
+        {
+            try
+            {
+                MainForm privateWin = new MainForm(true, null, _environment);
+                privateWin.Show();
+            }
+            catch (Exception ex)
+            {
+                ShowStatusMessage("Private window error: " + ex.Message);
+            }
+        }
+
+        public void OpenOrSwitchToSettingsTab()
+        {
+            try
+            {
+                for (int i = 0; i < _tabs.Count; i++)
+                {
+                    if (_tabs[i].CurrentUrl != null &&
+                        _tabs[i].CurrentUrl.StartsWith(SettingsUrl, StringComparison.OrdinalIgnoreCase))
+                    {
+                        SwitchToTab(_tabs[i]);
+                        return;
+                    }
+                }
+                CreateNewTab(SettingsUrl, true, false);
+            }
+            catch
+            {
+            }
+        }
+
+        public void OpenFileWithDialog()
+        {
+            try
+            {
+                using (OpenFileDialog ofd = new OpenFileDialog())
+                {
+                    ofd.Title = "Open File in " + BrowserName;
+                    ofd.Filter = "PDF & Web Files (*.pdf;*.html;*.htm;*.svg;*.png;*.jpg)|*.pdf;*.html;*.htm;*.svg;*.png;*.jpg|PDF Documents (*.pdf)|*.pdf|All Files (*.*)|*.*";
+                    if (ofd.ShowDialog(this) == DialogResult.OK && File.Exists(ofd.FileName))
+                    {
+                        string fileUri = new Uri(ofd.FileName).AbsoluteUri;
+                        CreateNewTab(fileUri, true, false);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowStatusMessage("Open file error: " + ex.Message);
+            }
+        }
+
+        // Drag-and-drop PDF or local file support
+        private void OnFormDragEnter(object sender, DragEventArgs e)
+        {
+            try
+            {
+                if (e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    e.Effect = DragDropEffects.Copy;
+                }
+                else
+                {
+                    e.Effect = DragDropEffects.None;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private void OnFormDragDrop(object sender, DragEventArgs e)
+        {
+            try
+            {
+                if (e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    string[] files = e.Data.GetData(DataFormats.FileDrop) as string[];
+                    if (files != null)
+                    {
+                        for (int i = 0; i < files.Length; i++)
+                        {
+                            if (File.Exists(files[i]))
+                            {
+                                string uri = new Uri(files[i]).AbsoluteUri;
+                                CreateNewTab(uri, true, false);
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        // Sidebar resize splitter mouse handlers (200px to 400px)
+        private void OnResizeGripMouseDown(object sender, MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                _isResizingSidebar = true;
+                _resizeStartX = Cursor.Position.X;
+                _resizeStartWidth = _sidebarHost.Width;
+            }
+        }
+
+        private void OnResizeGripMouseMove(object sender, MouseEventArgs e)
+        {
+            if (_isResizingSidebar)
+            {
+                int delta = Cursor.Position.X - _resizeStartX;
+                int newWidth = _resizeStartWidth + delta;
+                if (newWidth < 200) newWidth = 200;
+                if (newWidth > 400) newWidth = 400;
+                _sidebarHost.Width = newWidth;
+            }
+        }
+
+        private void OnResizeGripMouseUp(object sender, MouseEventArgs e)
+        {
+            if (_isResizingSidebar)
+            {
+                _isResizingSidebar = false;
+                _settings.SidebarWidth = _sidebarHost.Width;
+                _settings.Save();
+            }
+        }
+
+        // Sidebar collapse & hover-reveal overlay behavior
+        public void ToggleSidebarCollapsed()
+        {
+            try
+            {
+                _settings.SidebarCollapsed = !_settings.SidebarCollapsed;
+                _settings.Save();
+                _isSidebarOverlayActive = false;
+                ApplySidebarDockState();
+                PushFullStateToSidebar();
+            }
+            catch
+            {
+            }
+        }
+
+        private void ApplySidebarDockState()
+        {
+            if (_isVideoFullScreen)
+            {
+                _sidebarHost.Visible = false;
+                _resizeGrip.Visible = false;
+                return;
+            }
+
+            if (_settings.SidebarCollapsed)
+            {
+                _sidebarHost.Visible = false;
+                _resizeGrip.Visible = false;
+                _sidebarHost.Dock = DockStyle.None;
+            }
+            else
+            {
+                _sidebarHost.Dock = DockStyle.Left;
+                _sidebarHost.Width = _settings.SidebarWidth;
+                _sidebarHost.Visible = true;
+                _resizeGrip.Visible = true;
+            }
+        }
+
+        private void ShowSidebarOverlay(bool focusAddressBar)
+        {
+            try
+            {
+                if (!_settings.SidebarCollapsed || _isVideoFullScreen)
+                {
+                    if (focusAddressBar) FocusSidebarAddressBar();
+                    return;
+                }
+
+                _isSidebarOverlayActive = true;
+                _mouseLeftSidebarUtc = DateTime.MaxValue;
+                _sidebarHost.Dock = DockStyle.None;
+                _sidebarHost.Bounds = new Rectangle(0, 0, _settings.SidebarWidth, ClientSize.Height);
+                _sidebarHost.Visible = true;
+                _sidebarHost.BringToFront();
+
+                if (focusAddressBar)
+                {
+                    FocusSidebarAddressBar();
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private void HideSidebarOverlay()
+        {
+            try
+            {
+                if (!_isSidebarOverlayActive)
+                {
+                    return;
+                }
+
+                _isSidebarOverlayActive = false;
+                _mouseLeftSidebarUtc = DateTime.MaxValue;
+                if (_settings.SidebarCollapsed)
+                {
+                    _sidebarHost.Visible = false;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (_isSidebarOverlayActive && _sidebarHost != null)
+            {
+                _sidebarHost.Height = ClientSize.Height;
+            }
+        }
+
+        private void OnHoverRevealTimerTick(object sender, EventArgs e)
+        {
+            try
+            {
+                if (_isVideoFullScreen || !_settings.SidebarCollapsed)
+                {
+                    return;
+                }
+
+                if (Form.ActiveForm != this || WindowState == FormWindowState.Minimized)
+                {
+                    return;
+                }
+
+                Point clientPt = PointToClient(Cursor.Position);
+                bool insideWindow = clientPt.X >= 0 && clientPt.X <= ClientSize.Width &&
+                                    clientPt.Y >= 0 && clientPt.Y <= ClientSize.Height;
+
+                if (!_isSidebarOverlayActive)
+                {
+                    // Reveal overlay when cursor touches the far left 6 pixels of the window
+                    if (insideWindow && clientPt.X <= 6)
+                    {
+                        ShowSidebarOverlay(false);
                     }
                 }
                 else
                 {
-                    if (_backgroundSinceUtc == DateTime.MaxValue)
+                    // Keep overlay open if mouse is inside sidebar, or a popup/menu/address bar is active
+                    bool insideSidebar = clientPt.X >= 0 && clientPt.X <= (_sidebarHost.Width + 8) &&
+                                         clientPt.Y >= 0 && clientPt.Y <= ClientSize.Height;
+
+                    if (insideSidebar || _isSidebarPopupOpen)
                     {
-                        _backgroundSinceUtc = DateTime.UtcNow;
+                        _mouseLeftSidebarUtc = DateTime.MaxValue;
+                    }
+                    else
+                    {
+                        if (_mouseLeftSidebarUtc == DateTime.MaxValue)
+                        {
+                            _mouseLeftSidebarUtc = DateTime.UtcNow;
+                        }
+                        else if ((DateTime.UtcNow - _mouseLeftSidebarUtc).TotalMilliseconds >= 500)
+                        {
+                            HideSidebarOverlay();
+                        }
                     }
                 }
             }
@@ -557,26 +1590,19 @@ namespace Veloce
             }
         }
 
-        // Suspends background tabs after 5 minutes of inactivity (skips tabs playing audio and pinned tabs)
-        public async Task CheckAndSuspendIfIdleAsync()
+        public void FocusSidebarAddressBar()
         {
             try
             {
-                if (_isPinned || !_isInitialized || _webView == null || _webView.CoreWebView2 == null)
+                if (_settings.SidebarCollapsed && !_isSidebarOverlayActive)
                 {
-                    return;
+                    ShowSidebarOverlay(false);
                 }
 
-                CoreWebView2 core = _webView.CoreWebView2;
-                if (core.IsSuspended || core.IsDocumentPlayingAudio)
+                _sidebarWebView.Focus();
+                if (_sidebarReady && _sidebarWebView.CoreWebView2 != null)
                 {
-                    return;
-                }
-
-                if (_backgroundSinceUtc != DateTime.MaxValue &&
-                    (DateTime.UtcNow - _backgroundSinceUtc).TotalMinutes >= 5.0)
-                {
-                    await core.TrySuspendAsync();
+                    _sidebarWebView.CoreWebView2.PostWebMessageAsJson("{\"type\":\"focusAddressBar\"}");
                 }
             }
             catch
@@ -584,27 +1610,163 @@ namespace Veloce
             }
         }
 
-        private void OnAcceleratorKeyPressed(object sender, CoreWebView2AcceleratorKeyPressedEventArgs e)
+        // Video fullscreen (completely hides sidebar and disables hover-reveal)
+        public void SetVideoFullScreenMode(bool fullScreen)
         {
             try
             {
-                if (e == null)
+                if (InvokeRequired)
+                {
+                    BeginInvoke(new Action<bool>(SetVideoFullScreenMode), fullScreen);
+                    return;
+                }
+
+                if (_isVideoFullScreen == fullScreen)
                 {
                     return;
                 }
 
-                if (e.KeyEventKind == CoreWebView2KeyEventKind.KeyDown ||
-                    e.KeyEventKind == CoreWebView2KeyEventKind.SystemKeyDown)
+                _isVideoFullScreen = fullScreen;
+                _isSidebarOverlayActive = false;
+
+                if (fullScreen)
+                {
+                    if (!_isBrowserFullScreen)
+                    {
+                        _savedBorderStyle = FormBorderStyle;
+                        _savedWindowState = WindowState;
+                    }
+
+                    _sidebarHost.Visible = false;
+                    _resizeGrip.Visible = false;
+                    _statusBar.Visible = false;
+
+                    if (WindowState == FormWindowState.Maximized)
+                    {
+                        WindowState = FormWindowState.Normal;
+                    }
+                    FormBorderStyle = FormBorderStyle.None;
+                    WindowState = FormWindowState.Maximized;
+                }
+                else
+                {
+                    if (!_isBrowserFullScreen)
+                    {
+                        FormBorderStyle = _savedBorderStyle;
+                        WindowState = _savedWindowState;
+                    }
+                    ApplySidebarDockState();
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        // F11 Browser Fullscreen
+        public void ToggleBrowserFullScreen()
+        {
+            try
+            {
+                _isBrowserFullScreen = !_isBrowserFullScreen;
+                if (_isBrowserFullScreen)
+                {
+                    _savedBorderStyle = FormBorderStyle;
+                    _savedWindowState = WindowState;
+                    if (WindowState == FormWindowState.Maximized)
+                    {
+                        WindowState = FormWindowState.Normal;
+                    }
+                    FormBorderStyle = FormBorderStyle.None;
+                    WindowState = FormWindowState.Maximized;
+                }
+                else
+                {
+                    FormBorderStyle = _savedBorderStyle;
+                    WindowState = _savedWindowState;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private async void OnSuspendCheckTimerTick(object sender, EventArgs e)
+        {
+            try
+            {
+                for (int i = 0; i < _tabs.Count; i++)
+                {
+                    BrowserTab tab = _tabs[i];
+                    if (tab != null && tab != _activeTab)
+                    {
+                        await tab.CheckAndSuspendIfIdleAsync();
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        public void ShowStatusMessage(string message)
+        {
+            try
+            {
+                if (IsDisposed || string.IsNullOrWhiteSpace(message))
+                {
+                    return;
+                }
+
+                if (InvokeRequired)
+                {
+                    BeginInvoke(new Action<string>(ShowStatusMessage), message);
+                    return;
+                }
+
+                if (_statusLabel != null && _statusBar != null)
+                {
+                    _statusLabel.Text = message;
+                    _statusBar.Visible = true;
+                    _statusClearTimer.Stop();
+                    _statusClearTimer.Start();
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private void OnSidebarKeyDown(object sender, KeyEventArgs e)
+        {
+            try
+            {
+                if (e != null && HandleBrowserShortcut(e.KeyData))
+                {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private void OnSidebarAcceleratorKeyPressed(object sender, CoreWebView2AcceleratorKeyPressedEventArgs e)
+        {
+            try
+            {
+                if (e != null &&
+                    (e.KeyEventKind == CoreWebView2KeyEventKind.KeyDown ||
+                     e.KeyEventKind == CoreWebView2KeyEventKind.SystemKeyDown))
                 {
                     Keys keyData = (Keys)e.VirtualKey;
-                    if ((Control.ModifierKeys & Keys.Control) == Keys.Control)
-                        keyData |= Keys.Control;
-                    if ((Control.ModifierKeys & Keys.Shift) == Keys.Shift)
-                        keyData |= Keys.Shift;
-                    if ((Control.ModifierKeys & Keys.Alt) == Keys.Alt)
-                        keyData |= Keys.Alt;
+                    Keys mods = System.Windows.Forms.Control.ModifierKeys;
+                    if ((mods & Keys.Control) == Keys.Control) keyData |= Keys.Control;
+                    if ((mods & Keys.Shift) == Keys.Shift) keyData |= Keys.Shift;
+                    if ((mods & Keys.Alt) == Keys.Alt) keyData |= Keys.Alt;
 
-                    if (_mainForm.HandleBrowserShortcut(keyData))
+                    if (HandleBrowserShortcut(keyData))
                     {
                         e.Handled = true;
                     }
@@ -615,468 +1777,190 @@ namespace Veloce
             }
         }
 
-        private void OnNavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e)
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            try
+            if (HandleBrowserShortcut(keyData))
             {
-                if (e == null || string.IsNullOrEmpty(e.Uri))
-                {
-                    return;
-                }
-
-                // HTTPS-First upgrade check for clicked http:// links
-                string upgradedUrl;
-                string upgradeHost;
-                if (_securityManager != null && _securityManager.ShouldUpgradeToHttps(e.Uri, out upgradedUrl, out upgradeHost))
-                {
-                    e.Cancel = true;
-                    _pendingHttpsUpgradeOriginalHttpUrl = e.Uri;
-                    _pendingHttpsUpgradeTargetHttpsUrl = upgradedUrl;
-                    _currentUrl = upgradedUrl;
-                    _webView.CoreWebView2.Navigate(upgradedUrl);
-                    return;
-                }
-
-                _isLoading = true;
-                _currentUrl = e.Uri;
-                _mainForm.OnTabStateChanged(this);
+                return true;
             }
-            catch
-            {
-            }
+            return base.ProcessCmdKey(ref msg, keyData);
         }
 
-        private void OnNavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
+        // Handles ONLY the exact listed Veloce 2.0 shortcuts so Gmail/Docs shortcuts (Ctrl+B/I/U/K/Enter) never get stolen
+        public bool HandleBrowserShortcut(Keys keyData)
         {
             try
             {
-                _isLoading = false;
-                if (_webView.CoreWebView2 != null && !string.IsNullOrEmpty(_webView.CoreWebView2.Source))
+                // Ctrl + T: New Tab
+                if (keyData == (Keys.Control | Keys.T))
                 {
-                    _currentUrl = _webView.CoreWebView2.Source;
+                    CreateNewTab(NewTabUrl, true, false);
+                    return true;
                 }
 
-                // Check if an automatic HTTPS-First upgrade failed due to connection or SSL lack of support
-                if (e != null && !e.IsSuccess && !string.IsNullOrEmpty(_pendingHttpsUpgradeOriginalHttpUrl))
+                // Ctrl + W: Close Tab
+                if (keyData == (Keys.Control | Keys.W))
                 {
-                    if (e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
+                    if (_activeTab != null) CloseTab(_activeTab);
+                    return true;
+                }
+
+                // Ctrl + Shift + T: Reopen Closed Tab
+                if (keyData == (Keys.Control | Keys.Shift | Keys.T))
+                {
+                    ReopenClosedTab();
+                    return true;
+                }
+
+                // Ctrl + Tab: Next Tab
+                if (keyData == (Keys.Control | Keys.Tab))
+                {
+                    CycleTabs(1);
+                    return true;
+                }
+
+                // Ctrl + Shift + Tab: Previous Tab
+                if (keyData == (Keys.Control | Keys.Shift | Keys.Tab))
+                {
+                    CycleTabs(-1);
+                    return true;
+                }
+
+                // Ctrl + 1..8: Go to Tab 1..8
+                if (keyData >= (Keys.Control | Keys.D1) && keyData <= (Keys.Control | Keys.D8))
+                {
+                    int idx = (int)(keyData & Keys.KeyCode) - (int)Keys.D1;
+                    SwitchToTabIndex(idx);
+                    return true;
+                }
+
+                // Ctrl + 9: Go to Last Tab
+                if (keyData == (Keys.Control | Keys.D9))
+                {
+                    if (_tabs.Count > 0) SwitchToTabIndex(_tabs.Count - 1);
+                    return true;
+                }
+
+                // Ctrl + L: Focus Address Bar (reveals sidebar overlay if hidden)
+                if (keyData == (Keys.Control | Keys.L))
+                {
+                    FocusSidebarAddressBar();
+                    return true;
+                }
+
+                // Ctrl + Shift + B: Toggle Sidebar
+                if (keyData == (Keys.Control | Keys.Shift | Keys.B))
+                {
+                    ToggleSidebarCollapsed();
+                    return true;
+                }
+
+                // Ctrl + Shift + N: New Private Window
+                if (keyData == (Keys.Control | Keys.Shift | Keys.N))
+                {
+                    OpenNewPrivateWindow();
+                    return true;
+                }
+
+                // Ctrl + O: Open File (PDFs, HTML, etc.)
+                if (keyData == (Keys.Control | Keys.O))
+                {
+                    OpenFileWithDialog();
+                    return true;
+                }
+
+                // Ctrl + Shift + Delete: Clear Browsing Data
+                if (keyData == (Keys.Control | Keys.Shift | Keys.Delete))
+                {
+                    if (_activeTab != null)
                     {
-                        string originalHttp = _pendingHttpsUpgradeOriginalHttpUrl;
-                        _pendingHttpsUpgradeOriginalHttpUrl = null;
-                        _pendingHttpsUpgradeTargetHttpsUrl = null;
-                        ShowSecurityWarningPage("http", originalHttp, e.WebErrorStatus.ToString());
-                        return;
+                        Task t = _activeTab.ClearBrowsingDataAsync("all");
                     }
+                    return true;
                 }
 
-                _pendingHttpsUpgradeOriginalHttpUrl = null;
-                _pendingHttpsUpgradeTargetHttpsUrl = null;
-
-                // Push current settings to internal pages as soon as they finish loading
-                if (_currentUrl != null && _currentUrl.StartsWith("https://app.browser/", StringComparison.OrdinalIgnoreCase))
+                // F5 or Ctrl + R: Reload
+                if (keyData == Keys.F5 || keyData == (Keys.Control | Keys.R))
                 {
-                    _mainForm.BroadcastSettingsToTab(this);
+                    if (_activeTab != null) _activeTab.Reload();
+                    return true;
                 }
 
-                _mainForm.OnTabStateChanged(this);
-            }
-            catch
-            {
-            }
-        }
-
-        // Strict certificate handling: NEVER allow invalid certificates automatically
-        private void OnServerCertificateErrorDetected(object sender, CoreWebView2ServerCertificateErrorDetectedEventArgs e)
-        {
-            try
-            {
-                if (e == null)
+                // Esc: Stop loading (or exit fullscreen / hide overlay)
+                if (keyData == Keys.Escape)
                 {
-                    return;
-                }
-
-                string requestUrl = e.RequestUri ?? _currentUrl ?? "";
-                Uri uri;
-                string host = "";
-                if (Uri.TryCreate(requestUrl, UriKind.Absolute, out uri))
-                {
-                    host = uri.Host;
-                }
-
-                if (_securityManager != null && !string.IsNullOrEmpty(host) && _securityManager.IsCertificateErrorAllowedForHost(host))
-                {
-                    e.Action = CoreWebView2ServerCertificateErrorAction.AlwaysAllow;
-                    return;
-                }
-
-                // Always cancel invalid certificates and show ui/warning.html
-                e.Action = CoreWebView2ServerCertificateErrorAction.Cancel;
-                _pendingHttpsUpgradeOriginalHttpUrl = null;
-                _pendingHttpsUpgradeTargetHttpsUrl = null;
-
-                string statusText = e.ErrorStatus.ToString();
-                _mainForm.BeginInvoke(new Action(delegate
-                {
-                    ShowSecurityWarningPage("cert", requestUrl, statusText);
-                }));
-            }
-            catch
-            {
-            }
-        }
-
-        private void ShowSecurityWarningPage(string kind, string targetUrl, string reason)
-        {
-            try
-            {
-                string host = "";
-                Uri u;
-                if (Uri.TryCreate(targetUrl, UriKind.Absolute, out u))
-                {
-                    host = u.Host;
-                }
-
-                string warnUrl = "https://app.browser/warning.html?kind=" + Uri.EscapeDataString(kind ?? "http") +
-                                 "&url=" + Uri.EscapeDataString(targetUrl ?? "") +
-                                 "&host=" + Uri.EscapeDataString(host ?? "") +
-                                 "&error=" + Uri.EscapeDataString(reason ?? "");
-
-                _currentUrl = warnUrl;
-                if (_isInitialized && _webView.CoreWebView2 != null)
-                {
-                    _webView.CoreWebView2.Navigate(warnUrl);
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        private void OnPermissionRequested(object sender, CoreWebView2PermissionRequestedEventArgs e)
-        {
-            try
-            {
-                if (e == null)
-                {
-                    return;
-                }
-
-                string host = "";
-                Uri uri;
-                if (Uri.TryCreate(e.Uri, UriKind.Absolute, out uri))
-                {
-                    host = uri.Host;
-                }
-
-                // Allow our internal UI pages automatically
-                if (string.Equals(host, "app.browser", StringComparison.OrdinalIgnoreCase))
-                {
-                    e.State = CoreWebView2PermissionState.Allow;
-                    return;
-                }
-
-                string permKey = SecurityManager.MapPermissionKindToKey(e.PermissionKind);
-                string savedDecision = (_settings != null) ? _settings.GetPermissionDecision(host, permKey) : null;
-
-                if (string.Equals(savedDecision, "allow", StringComparison.OrdinalIgnoreCase))
-                {
-                    e.State = CoreWebView2PermissionState.Allow;
-                    return;
-                }
-
-                if (string.Equals(savedDecision, "block", StringComparison.OrdinalIgnoreCase))
-                {
-                    e.State = CoreWebView2PermissionState.Deny;
-                    return;
-                }
-
-                // Notifications are blocked by default unless explicitly allowed by the user
-                if (e.PermissionKind == CoreWebView2PermissionKind.Notifications && string.IsNullOrEmpty(savedDecision))
-                {
-                    e.State = CoreWebView2PermissionState.Deny;
-                    return;
-                }
-
-                // Show modern permission prompt in the sidebar using a deferral
-                CoreWebView2Deferral deferral = e.GetDeferral();
-                string label = SecurityManager.MapPermissionKindToDisplayName(e.PermissionKind);
-
-                _mainForm.PromptSitePermission(host, permKey, label, delegate(bool allowed)
-                {
-                    try
+                    if (_isVideoFullScreen)
                     {
-                        e.State = allowed ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
+                        SetVideoFullScreenMode(false);
+                        return true;
                     }
-                    catch
+                    if (_isSidebarOverlayActive)
                     {
+                        HideSidebarOverlay();
+                        return true;
                     }
-                    finally
+                    if (_activeTab != null && _activeTab.IsLoading)
                     {
-                        try { deferral.Complete(); } catch { }
+                        _activeTab.Stop();
+                        return true;
                     }
-                });
-            }
-            catch
-            {
-            }
-        }
-
-        // Remove "Inspect" from the right-click menu so DevTools only open with F12
-        private void OnContextMenuRequested(object sender, CoreWebView2ContextMenuRequestedEventArgs e)
-        {
-            try
-            {
-                if (e == null || e.MenuItems == null)
-                {
-                    return;
+                    return false;
                 }
 
-                for (int i = e.MenuItems.Count - 1; i >= 0; i--)
+                // Alt + Left: Back
+                if (keyData == (Keys.Alt | Keys.Left))
                 {
-                    CoreWebView2ContextMenuItem item = e.MenuItems[i];
-                    if (item != null && !string.IsNullOrEmpty(item.Name))
-                    {
-                        if (string.Equals(item.Name, "inspectElement", StringComparison.OrdinalIgnoreCase))
-                        {
-                            e.MenuItems.RemoveAt(i);
-                        }
-                    }
-                    else if (item != null && !string.IsNullOrEmpty(item.Label))
-                    {
-                        string cleanLabel = item.Label.Replace("&", "").Trim();
-                        if (cleanLabel.StartsWith("Inspect", StringComparison.OrdinalIgnoreCase))
-                        {
-                            e.MenuItems.RemoveAt(i);
-                        }
-                    }
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        private void OnSourceChanged(object sender, CoreWebView2SourceChangedEventArgs e)
-        {
-            try
-            {
-                if (_webView.CoreWebView2 != null)
-                {
-                    _currentUrl = _webView.CoreWebView2.Source;
-                }
-                _mainForm.OnTabStateChanged(this);
-            }
-            catch
-            {
-            }
-        }
-
-        private void OnHistoryChanged(object sender, object e)
-        {
-            try
-            {
-                _mainForm.OnTabStateChanged(this);
-            }
-            catch
-            {
-            }
-        }
-
-        private void OnDocumentTitleChanged(object sender, object e)
-        {
-            try
-            {
-                if (_webView.CoreWebView2 != null && !string.IsNullOrWhiteSpace(_webView.CoreWebView2.DocumentTitle))
-                {
-                    _title = _webView.CoreWebView2.DocumentTitle;
-                }
-                _mainForm.OnTabStateChanged(this);
-            }
-            catch
-            {
-            }
-        }
-
-        private void OnFaviconChanged(object sender, object e)
-        {
-            try
-            {
-                if (_webView.CoreWebView2 != null)
-                {
-                    _faviconUrl = _webView.CoreWebView2.FaviconUri ?? "";
-                }
-                _mainForm.OnTabStateChanged(this);
-            }
-            catch
-            {
-            }
-        }
-
-        private void OnAudioStateChanged(object sender, object e)
-        {
-            try
-            {
-                _mainForm.OnTabStateChanged(this);
-            }
-            catch
-            {
-            }
-        }
-
-        // Pop-up blocking: only open new tabs if IsUserInitiated == true or if pop-ups are allowed for this host
-        private void OnNewWindowRequested(object sender, CoreWebView2NewWindowRequestedEventArgs e)
-        {
-            try
-            {
-                if (e == null)
-                {
-                    return;
+                    if (_activeTab != null) _activeTab.GoBack();
+                    return true;
                 }
 
-                e.Handled = true;
-                string targetUri = e.Uri ?? "";
-                if (string.IsNullOrEmpty(targetUri))
+                // Alt + Right: Forward
+                if (keyData == (Keys.Alt | Keys.Right))
                 {
-                    return;
+                    if (_activeTab != null) _activeTab.GoForward();
+                    return true;
                 }
 
-                string currentHost = "";
-                Uri cur;
-                if (Uri.TryCreate(_currentUrl, UriKind.Absolute, out cur))
+                // Ctrl + Plus: Zoom In
+                if (keyData == (Keys.Control | Keys.Oemplus) || keyData == (Keys.Control | Keys.Add))
                 {
-                    currentHost = cur.Host;
+                    if (_activeTab != null) _activeTab.AdjustZoom(0.1);
+                    return true;
                 }
 
-                bool blockPopups = (_settings == null) || _settings.BlockPopups;
-                bool isAllowedHost = (_securityManager != null) && _securityManager.ArePopupsAllowedForHost(currentHost);
-
-                if (!blockPopups || e.IsUserInitiated || isAllowedHost)
+                // Ctrl + Minus: Zoom Out
+                if (keyData == (Keys.Control | Keys.OemMinus) || keyData == (Keys.Control | Keys.Subtract))
                 {
-                    _mainForm.CreateNewTab(targetUri, true, false);
+                    if (_activeTab != null) _activeTab.AdjustZoom(-0.1);
+                    return true;
                 }
-                else
+
+                // Ctrl + 0: Reset Zoom
+                if (keyData == (Keys.Control | Keys.D0) || keyData == (Keys.Control | Keys.NumPad0))
                 {
-                    _mainForm.NotifyPopupBlocked(currentHost, targetUri);
+                    if (_activeTab != null) _activeTab.ResetZoom();
+                    return true;
+                }
+
+                // F11: Browser Fullscreen
+                if (keyData == Keys.F11)
+                {
+                    ToggleBrowserFullScreen();
+                    return true;
+                }
+
+                // F12: DevTools
+                if (keyData == Keys.F12)
+                {
+                    if (_activeTab != null) _activeTab.OpenDevTools();
+                    return true;
                 }
             }
             catch
             {
             }
-        }
 
-        private void OnContainsFullScreenElementChanged(object sender, object e)
-        {
-            try
-            {
-                if (_webView.CoreWebView2 != null)
-                {
-                    _mainForm.SetVideoFullScreenMode(_webView.CoreWebView2.ContainsFullScreenElement);
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        private void OnDownloadStarting(object sender, CoreWebView2DownloadStartingEventArgs e)
-        {
-            try
-            {
-                if (e == null || e.DownloadOperation == null)
-                {
-                    return;
-                }
-
-                string fileName = Path.GetFileName(e.ResultFilePath);
-
-                // Warn before dangerous executable/script downloads (.exe, .msi, .bat, .cmd, .ps1, .vbs, .scr)
-                if ((_settings == null || _settings.WarnDangerousDownloads) &&
-                    SecurityManager.IsDangerousDownloadFile(fileName))
-                {
-                    DialogResult dr = MessageBox.Show(
-                        "\"" + fileName + "\"\n\nThis file type can harm your computer — download anyway?",
-                        MainForm.BrowserName + " Security Warning",
-                        MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Warning,
-                        MessageBoxDefaultButton.Button2);
-
-                    if (dr != DialogResult.Yes)
-                    {
-                        e.Cancel = true;
-                        _mainForm.ShowStatusMessage("Blocked dangerous download: " + fileName);
-                        return;
-                    }
-                }
-
-                string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-                string downloadsFolder = Path.Combine(userProfile, "Downloads");
-
-                if (!string.IsNullOrEmpty(downloadsFolder) && Directory.Exists(downloadsFolder) && !string.IsNullOrEmpty(fileName))
-                {
-                    e.ResultFilePath = GetUniqueFilePath(downloadsFolder, fileName);
-                }
-
-                _mainForm.ShowStatusMessage("Downloading: " + fileName);
-            }
-            catch
-            {
-            }
-        }
-
-        private void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
-        {
-            try
-            {
-                string msg = e.TryGetWebMessageAsString();
-                if (!string.IsNullOrEmpty(msg))
-                {
-                    _mainForm.HandleInternalPageMessage(this, msg);
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        private static string GetUniqueFilePath(string folder, string fileName)
-        {
-            string fullPath = Path.Combine(folder, fileName);
-            if (!File.Exists(fullPath))
-            {
-                return fullPath;
-            }
-
-            string nameWithoutExt = Path.GetFileNameWithoutExtension(fileName);
-            string ext = Path.GetExtension(fileName);
-            int counter = 1;
-
-            while (File.Exists(fullPath))
-            {
-                fullPath = Path.Combine(folder, nameWithoutExt + " (" + counter + ")" + ext);
-                counter++;
-            }
-
-            return fullPath;
-        }
-
-        public void Dispose()
-        {
-            if (_isDisposed)
-            {
-                return;
-            }
-
-            _isDisposed = true;
-            try
-            {
-                if (_webView != null)
-                {
-                    _webView.Dispose();
-                }
-            }
-            catch
-            {
-            }
+            return false;
         }
     }
 }
