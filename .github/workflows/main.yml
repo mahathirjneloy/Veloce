@@ -1,0 +1,83 @@
+name: Build Veloce Browser
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore NuGet packages
+        run: dotnet restore Veloce.csproj
+
+      - name: Build Veloce in Release mode
+        run: dotnet build Veloce.csproj -c Release -o publish --no-restore
+
+      - name: Ensure WebView2 DLLs are next to Veloce.exe
+        shell: pwsh
+        run: |
+          $nativeLoader = "publish\runtimes\win-x64\native\WebView2Loader.dll"
+          if (Test-Path $nativeLoader) {
+            Copy-Item -Path $nativeLoader -Destination "publish\WebView2Loader.dll" -Force
+          }
+          Get-ChildItem -Path "publish" -Filter "*.dll" | Select-Object Name, Length
+
+      - name: Download and unzip uBlock Origin Lite (MV3)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Continue"
+          $extDir = "publish\extensions\ublock"
+          New-Item -ItemType Directory -Force -Path $extDir | Out-Null
+          New-Item -ItemType Directory -Force -Path "temp_ubol" | Out-Null
+
+          Write-Host "Attempting download of latest Chromium uBlock Origin Lite release..."
+          gh release download --repo uBlockOrigin/uBOL-home --pattern "*chromium*.zip" --dir temp_ubol --clobber
+
+          $zipFile = Get-ChildItem -Path "temp_ubol" -Filter "*.zip" | Select-Object -First 1
+
+          if (-not $zipFile) {
+            Write-Host "Wildcard pattern did not match directly; listing release assets to pick Chromium zip..."
+            $assetsJson = gh release view --repo uBlockOrigin/uBOL-home --json assets | ConvertFrom-Json
+            $chromiumAsset = $assetsJson.assets | Where-Object { $_.name -match "(?i)chromium" -and $_.name -match "(?i)\.zip$" } | Select-Object -First 1
+            if (-not $chromiumAsset) {
+              $chromiumAsset = $assetsJson.assets | Where-Object { $_.name -match "(?i)\.mv3\.zip$" -or $_.name -match "(?i)\.zip$" } | Select-Object -First 1
+            }
+            if ($chromiumAsset) {
+              Write-Host "Found asset: $($chromiumAsset.name)"
+              gh release download --repo uBlockOrigin/uBOL-home --pattern "$($chromiumAsset.name)" --dir temp_ubol --clobber
+              $zipFile = Get-ChildItem -Path "temp_ubol" -Filter "*.zip" | Select-Object -First 1
+            }
+          }
+
+          if ($zipFile) {
+            Write-Host "Extracting $($zipFile.FullName) to $extDir..."
+            Expand-Archive -Path $zipFile.FullName -DestinationPath $extDir -Force
+
+            # If the zip extracted into a nested subfolder, flatten it so manifest.json is directly in extensions\ublock
+            if (-not (Test-Path (Join-Path $extDir "manifest.json"))) {
+              $manifestFile = Get-ChildItem -Path $extDir -Filter "manifest.json" -Recurse | Select-Object -First 1
+              if ($manifestFile) {
+                $nestedDir = $manifestFile.Directory.FullName
+                Write-Host "Flattening nested extension folder from $nestedDir..."
+                Copy-Item -Path (Join-Path $nestedDir "*") -Destination $extDir -Recurse -Force
+              }
+            }
+          } else {
+            Write-Warning "Could not download uBlock Origin Lite release asset; Veloce's built-in 100-domain ad blocker will protect browsing automatically."
+          }
+
+          Remove-Item -Path "temp_ubol" -Recurse -Force -ErrorAction SilentlyContinue
+
+      - name: Upload Veloce artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Veloce
+          path: publish/
+          if-no-files-found: error
