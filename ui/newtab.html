@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>New Tab</title>
+<style>
+  :root {
+    --bg: #1b1c1f;
+    --surface: rgba(37, 38, 43, 0.82);
+    --hover: rgba(47, 48, 54, 0.92);
+    --text: #e8e8ea;
+    --text-sec: #9a9ca3;
+    --accent: #5b8cff;
+    --border: rgba(255, 255, 255, 0.1);
+    --shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+  }
+  body.light {
+    --bg: #f3f4f6;
+    --surface: rgba(255, 255, 255, 0.88);
+    --hover: rgba(243, 244, 246, 0.96);
+    --text: #111827;
+    --text-sec: #4b5563;
+    --accent: #2563eb;
+    --border: rgba(0, 0, 0, 0.1);
+    --shadow: 0 14px 36px rgba(0, 0, 0, 0.12);
+  }
+  * {
+    box-sizing: border-box;
+    user-select: none;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+    color: var(--text);
+    background-color: var(--bg);
+    background-image:
+      radial-gradient(circle at 18% 20%, rgba(91, 140, 255, 0.22) 0%, transparent 46%),
+      radial-gradient(circle at 82% 75%, rgba(168, 85, 247, 0.18) 0%, transparent 50%),
+      linear-gradient(135deg, #151619 0%, #1b1c1f 50%, #202229 100%);
+    background-size: cover;
+    background-position: center;
+    overflow: hidden;
+  }
+  body.light {
+    background-image:
+      radial-gradient(circle at 18% 20%, rgba(37, 99, 235, 0.15) 0%, transparent 46%),
+      radial-gradient(circle at 82% 75%, rgba(147, 51, 234, 0.12) 0%, transparent 50%),
+      linear-gradient(135deg, #eef2ff 0%, #f3f4f6 50%, #e5e7eb 100%);
+  }
+  .wallpaper-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(18, 19, 22, 0.38);
+    display: none;
+    z-index: 0;
+  }
+  body.has-wallpaper .wallpaper-overlay {
+    display: block;
+  }
+  .center-wrap {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    padding: 24px;
+    gap: 28px;
+  }
+  .clock-block {
+    text-align: center;
+  }
+  .clock-time {
+    font-size: 72px;
+    font-weight: 600;
+    letter-spacing: -0.03em;
+    line-height: 1;
+    text-shadow: 0 4px 18px rgba(0, 0, 0, 0.25);
+  }
+  .clock-date {
+    margin-top: 10px;
+    font-size: 16px;
+    color: var(--text-sec);
+    font-weight: 500;
+  }
+  /* Search Box */
+  .search-wrap {
+    position: relative;
+    width: 100%;
+    max-width: 600px;
+  }
+  .search-box {
+    width: 100%;
+    height: 52px;
+    background: var(--surface);
+    backdrop-filter: blur(16px);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    box-shadow: var(--shadow);
+    display: flex;
+    align-items: center;
+    padding: 0 14px;
+    gap: 12px;
+    transition: border-color 150ms ease, transform 150ms ease;
+  }
+  .search-box:focus-within {
+    border-color: var(--accent);
+  }
+  .engine-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    transition: transform 150ms ease;
+  }
+  .engine-btn:hover {
+    transform: scale(1.07);
+  }
+  #searchInput {
+    flex: 1;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 16px;
+    user-select: text;
+  }
+  /* Search Engine Dropdown */
+  .engine-menu {
+    position: absolute;
+    top: 58px;
+    left: 0;
+    background: var(--surface);
+    backdrop-filter: blur(16px);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow: var(--shadow);
+    padding: 6px;
+    min-width: 200px;
+    display: none;
+    z-index: 50;
+  }
+  .engine-menu.open {
+    display: block;
+  }
+  .menu-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 13.5px;
+    transition: background 120ms ease;
+  }
+  .menu-item:hover {
+    background: var(--hover);
+  }
+  .menu-item-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  /* Shortcut Tiles Row */
+  .shortcuts-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 12px;
+    max-width: 680px;
+  }
+  .tile {
+    width: 96px;
+    height: 82px;
+    background: var(--surface);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    cursor: pointer;
+    position: relative;
+    padding: 8px;
+    transition: background 150ms ease, transform 150ms ease;
+  }
+  .tile:hover {
+    background: var(--hover);
+    transform: translateY(-2px);
+  }
+  .tile-icon {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    background: rgba(91, 140, 255, 0.16);
+    color: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+    font-size: 15px;
+  }
+  .tile-title {
+    font-size: 12px;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 82px;
+  }
+  .tile-del {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: none;
+    background: transparent;
+    color: var(--text-sec);
+    font-size: 12px;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+  .tile:hover .tile-del {
+    opacity: 1;
+  }
+  .tile-del:hover {
+    background: rgba(255, 255, 255, 0.15);
+    color: var(--text);
+  }
+  /* Add Shortcut Modal */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.5);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 100;
+  }
+  .modal-backdrop.open {
+    display: flex;
+  }
+  .modal {
+    background: #25262b;
+    color: #e8e8ea;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 18px;
+    width: 320px;
+    box-shadow: var(--shadow);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .modal h3 {
+    margin: 0;
+    font-size: 15px;
+  }
+  .modal input {
+    height: 36px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: #1b1c1f;
+    color: #e8e8ea;
+    padding: 0 10px;
+    font-family: inherit;
+    font-size: 13px;
+    outline: none;
+  }
+  .modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .btn {
+    height: 32px;
+    padding: 0 14px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+</style>
+</head>
+<body>
+<div class="wallpaper-overlay"></div>
+<div class="center-wrap">
+  <div class="clock-block">
+    <div class="clock-time" id="clockTime">12:00</div>
+    <div class="clock-date" id="clockDate">Saturday, November 28</div>
+  </div>
+
+  <div class="search-wrap">
+    <div class="search-box">
+      <button class="engine-btn" id="btnEngine" title="Switch search engine" onclick="toggleEngineMenu(event)"></button>
+      <input id="searchInput" type="text" spellcheck="false" autocomplete="off" placeholder="Search with Google" autofocus />
+    </div>
+
+    <div class="engine-menu" id="engineMenu">
+      <div class="menu-item" onclick="chooseEngine('google')">
+        <div class="menu-item-left"><span id="badgeGoogle"></span><span>Google</span></div>
+        <span id="chkGoogle">✓</span>
+      </div>
+      <div class="menu-item" onclick="chooseEngine('yandex')">
+        <div class="menu-item-left"><span id="badgeYandex"></span><span>Yandex</span></div>
+        <span id="chkYandex"></span>
+      </div>
+      <div class="menu-item" onclick="chooseEngine('brave')">
+        <div class="menu-item-left"><span id="badgeBrave"></span><span>Brave Search</span></div>
+        <span id="chkBrave"></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="shortcuts-row" id="shortcutsRow"></div>
+</div>
+
+<!-- Add Shortcut Dialog -->
+<div class="modal-backdrop" id="addModal">
+  <div class="modal" onclick="event.stopPropagation()">
+    <h3>Add Shortcut</h3>
+    <input id="scTitle" type="text" placeholder="Name (e.g. YouTube)" />
+    <input id="scUrl" type="text" placeholder="URL (e.g. youtube.com)" />
+    <div class="modal-actions">
+      <button class="btn" onclick="closeAddModal()">Cancel</button>
+      <button class="btn primary" onclick="saveNewShortcut()">Add</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  var currentEngine = 'google';
+  var shortcuts = [];
+
+  function send(msg) {
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage(msg);
+    }
+  }
+
+  function engineSvg(engine) {
+    if (engine === 'yandex') {
+      return '<svg width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#FC3F1D"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="13" font-weight="700" font-family="Segoe UI, sans-serif">Я</text></svg>';
+    }
+    if (engine === 'brave') {
+      return '<svg width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#FB542B"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="13" font-weight="700" font-family="Segoe UI, sans-serif">B</text></svg>';
+    }
+    return '<svg width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#4285F4"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="13" font-weight="700" font-family="Segoe UI, sans-serif">G</text></svg>';
+  }
+
+  document.getElementById('badgeGoogle').innerHTML = engineSvg('google');
+  document.getElementById('badgeYandex').innerHTML = engineSvg('yandex');
+  document.getElementById('badgeBrave').innerHTML = engineSvg('brave');
+
+  function updateClock() {
+    var now = new Date();
+    var h = now.getHours();
+    var m = now.getMinutes();
+    var padM = m < 10 ? '0' + m : '' + m;
+    document.getElementById('clockTime').textContent = h + ':' + padM;
+    var opts = { weekday: 'long', month: 'long', day: 'numeric' };
+    document.getElementById('clockDate').textContent = now.toLocaleDateString(undefined, opts);
+  }
+  updateClock();
+  setInterval(updateClock, 10000);
+
+  function updateEngineUI(eng) {
+    currentEngine = eng || 'google';
+    document.getElementById('btnEngine').innerHTML = engineSvg(currentEngine);
+    var input = document.getElementById('searchInput');
+    if (currentEngine === 'yandex') input.placeholder = 'Search with Yandex';
+    else if (currentEngine === 'brave') input.placeholder = 'Search with Brave';
+    else input.placeholder = 'Search with Google';
+
+    document.getElementById('chkGoogle').textContent = currentEngine === 'google' ? '✓' : '';
+    document.getElementById('chkYandex').textContent = currentEngine === 'yandex' ? '✓' : '';
+    document.getElementById('chkBrave').textContent = currentEngine === 'brave' ? '✓' : '';
+  }
+  updateEngineUI('google');
+
+  function toggleEngineMenu(e) {
+    e.stopPropagation();
+    document.getElementById('engineMenu').classList.toggle('open');
+  }
+
+  function chooseEngine(eng) {
+    document.getElementById('engineMenu').classList.remove('open');
+    updateEngineUI(eng);
+    send('setSearchEngine|' + eng);
+    document.getElementById('searchInput').focus();
+  }
+
+  document.addEventListener('click', function() {
+    document.getElementById('engineMenu').classList.remove('open');
+  });
+
+  document.getElementById('searchInput').addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') {
+      var val = e.target.value.trim();
+      if (val) {
+        send('nav|' + val);
+      }
+    } else if (e.key === 'Escape') {
+      document.getElementById('engineMenu').classList.remove('open');
+    }
+  });
+
+  function renderShortcuts() {
+    var row = document.getElementById('shortcutsRow');
+    row.innerHTML = '';
+
+    for (var i = 0; i < shortcuts.length; i++) {
+      (function(idx, item) {
+        var tile = document.createElement('div');
+        tile.className = 'tile';
+        tile.onclick = function() { send('nav|' + item.url); };
+
+        var icon = document.createElement('div');
+        icon.className = 'tile-icon';
+        var letter = (item.title || item.url || 'W').trim().charAt(0).toUpperCase();
+        icon.textContent = letter;
+
+        var title = document.createElement('div');
+        title.className = 'tile-title';
+        title.textContent = item.title || item.url;
+
+        var del = document.createElement('button');
+        del.className = 'tile-del';
+        del.title = 'Remove shortcut';
+        del.textContent = '×';
+        del.onclick = function(ev) {
+          ev.stopPropagation();
+          send('removeShortcut|' + idx);
+        };
+
+        tile.appendChild(del);
+        tile.appendChild(icon);
+        tile.appendChild(title);
+        row.appendChild(tile);
+      })(i, shortcuts[i]);
+    }
+
+    if (shortcuts.length < 8) {
+      var addTile = document.createElement('div');
+      addTile.className = 'tile';
+      addTile.onclick = openAddModal;
+      addTile.innerHTML = '<div class="tile-icon">+</div><div class="tile-title">Add shortcut</div>';
+      row.appendChild(addTile);
+    }
+  }
+
+  function openAddModal() {
+    document.getElementById('scTitle').value = '';
+    document.getElementById('scUrl').value = '';
+    document.getElementById('addModal').classList.add('open');
+    document.getElementById('scTitle').focus();
+  }
+
+  function closeAddModal() {
+    document.getElementById('addModal').classList.remove('open');
+  }
+
+  function saveNewShortcut() {
+    var t = document.getElementById('scTitle').value.trim().replace(/\|/g, '');
+    var u = document.getElementById('scUrl').value.trim().replace(/\|/g, '');
+    if (u) {
+      send('addShortcut|' + (t || u) + '|' + u);
+      closeAddModal();
+    }
+  }
+
+  if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.addEventListener('message', function(ev) {
+      var d = ev.data;
+      if (!d || d.type !== 'settings') return;
+
+      document.body.classList.toggle('light', !d.effectiveDark);
+      updateEngineUI(d.searchEngine);
+
+      if (d.wallpaperUrl) {
+        document.body.style.backgroundImage = 'url("' + d.wallpaperUrl + '")';
+        document.body.classList.add('has-wallpaper');
+      } else {
+        document.body.style.backgroundImage = '';
+        document.body.classList.remove('has-wallpaper');
+      }
+
+      shortcuts = d.shortcuts || [];
+      renderShortcuts();
+    });
+  }
+
+  window.addEventListener('load', function() {
+    document.getElementById('searchInput').focus();
+    send('requestSettings');
+  });
+</script>
+</body>
+</html>
