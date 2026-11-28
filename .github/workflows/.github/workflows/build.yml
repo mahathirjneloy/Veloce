@@ -15,17 +15,26 @@ jobs:
       - name: Restore NuGet packages
         run: dotnet restore Veloce.csproj
 
-      - name: Build Veloce in Release mode
+      - name: Build Veloce 2.0 in Release mode
         run: dotnet build Veloce.csproj -c Release -o publish --no-restore
 
-      - name: Ensure WebView2 DLLs are next to Veloce.exe
+      - name: Ensure WebView2 DLLs and ui folder are next to Veloce.exe
         shell: pwsh
         run: |
           $nativeLoader = "publish\runtimes\win-x64\native\WebView2Loader.dll"
           if (Test-Path $nativeLoader) {
             Copy-Item -Path $nativeLoader -Destination "publish\WebView2Loader.dll" -Force
           }
+
+          New-Item -ItemType Directory -Force -Path "publish\ui" | Out-Null
+          if (Test-Path "ui") {
+            Copy-Item -Path "ui\*" -Destination "publish\ui" -Recurse -Force
+          }
+
+          Write-Host "Checking built DLLs:"
           Get-ChildItem -Path "publish" -Filter "*.dll" | Select-Object Name, Length
+          Write-Host "Checking UI files in publish\ui:"
+          Get-ChildItem -Path "publish\ui" | Select-Object Name, Length
 
       - name: Download and unzip uBlock Origin Lite (MV3)
         shell: pwsh
@@ -60,7 +69,6 @@ jobs:
             Write-Host "Extracting $($zipFile.FullName) to $extDir..."
             Expand-Archive -Path $zipFile.FullName -DestinationPath $extDir -Force
 
-            # If the zip extracted into a nested subfolder, flatten it so manifest.json is directly in extensions\ublock
             if (-not (Test-Path (Join-Path $extDir "manifest.json"))) {
               $manifestFile = Get-ChildItem -Path $extDir -Filter "manifest.json" -Recurse | Select-Object -First 1
               if ($manifestFile) {
