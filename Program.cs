@@ -6,13 +6,12 @@ namespace Veloce
 {
     internal static class Program
     {
-        // Main entry point for Veloce Browser
+        // Main entry point for Veloce 2.0 Browser (supports command-line file paths or URLs)
         [STAThread]
-        private static void Main()
+        private static void Main(string[] args)
         {
             try
             {
-                // Catch unhandled UI thread exceptions so the browser never crashes
                 Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
                 Application.ThreadException += new ThreadExceptionEventHandler(OnThreadException);
                 AppDomain.CurrentDomain.UnhandledException += new UnhandledExceptionEventHandler(OnUnhandledException);
@@ -20,8 +19,13 @@ namespace Veloce
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
 
-                // Launch the main browser window
-                Application.Run(new MainForm());
+                string startupArg = null;
+                if (args != null && args.Length > 0 && !string.IsNullOrWhiteSpace(args[0]))
+                {
+                    startupArg = args[0].Trim();
+                }
+
+                Application.Run(new MainForm(false, startupArg, null));
             }
             catch (Exception ex)
             {
@@ -48,7 +52,6 @@ namespace Veloce
             }
             catch
             {
-                // Swallow secondary logging errors to prevent crashes
             }
         }
 
@@ -68,7 +71,6 @@ namespace Veloce
             }
             catch
             {
-                // Swallow secondary logging errors to prevent crashes
             }
         }
     }
