@@ -57,10 +57,10 @@ namespace Veloce
         // Per-site adblock disabled hosts
         public HashSet<string> AdBlockDisabledHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        public static string GetAppDataDirectory()
+                public static string GetAppDataDirectory()
         {
-            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string dir = Path.Combine(local, MainForm.BrowserName);
+            // Portable mode: all data lives in a "Data" folder next to Veloce.exe
+            string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Data");
             if (!Directory.Exists(dir))
             {
                 Directory.CreateDirectory(dir);
