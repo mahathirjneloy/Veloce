@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Veloce Settings</title>
+<style>
+  :root {
+    --bg: #1b1c1f;
+    --surface: #25262b;
+    --hover: #2f3036;
+    --text: #e8e8ea;
+    --text-sec: #9a9ca3;
+    --accent: #5b8cff;
+    --border: rgba(255, 255, 255, 0.08);
+    --danger: #f87171;
+  }
+  body.light {
+    --bg: #f3f4f6;
+    --surface: #ffffff;
+    --hover: #e5e7eb;
+    --text: #111827;
+    --text-sec: #6b7280;
+    --accent: #2563eb;
+    --border: rgba(0, 0, 0, 0.1);
+  }
+  * {
+    box-sizing: border-box;
+    user-select: none;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    font-size: 14px;
+  }
+  .container {
+    max-width: 760px;
+    margin: 0 auto;
+    padding: 36px 24px 64px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+  h1 {
+    margin: 0 0 4px;
+    font-size: 26px;
+    font-weight: 600;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .card-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--accent);
+    margin: 0;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 6px 0;
+  }
+  .row + .row {
+    border-top: 1px solid var(--border);
+    padding-top: 14px;
+  }
+  .row-info {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .row-label {
+    font-weight: 500;
+    font-size: 14px;
+  }
+  .row-desc {
+    font-size: 12.5px;
+    color: var(--text-sec);
+  }
+  /* Pill Selector Buttons */
+  .pill-group {
+    display: inline-flex;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 3px;
+    gap: 4px;
+  }
+  .pill-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-sec);
+    padding: 6px 12px;
+    border-radius: 7px;
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 150ms ease, color 150ms ease;
+  }
+  .pill-btn:hover {
+    color: var(--text);
+  }
+  .pill-btn.active {
+    background: var(--accent);
+    color: #fff;
+  }
+  /* Switch Toggle */
+  .switch {
+    position: relative;
+    width: 42px;
+    height: 24px;
+    flex-shrink: 0;
+  }
+  .switch input {
+    opacity: 0;
+    width: 0;
+    height: 0;
+  }
+  .slider {
+    position: absolute;
+    cursor: pointer;
+    inset: 0;
+    background: var(--hover);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    transition: 150ms;
+  }
+  .slider:before {
+    position: absolute;
+    content: "";
+    height: 16px;
+    width: 16px;
+    left: 3px;
+    bottom: 3px;
+    background: #fff;
+    border-radius: 50%;
+    transition: 150ms;
+  }
+  input:checked + .slider {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  input:checked + .slider:before {
+    transform: translateX(18px);
+  }
+  .btn {
+    height: 34px;
+    padding: 0 14px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--hover);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: opacity 150ms ease, background 150ms ease;
+  }
+  .btn:hover {
+    opacity: 0.9;
+  }
+  .btn.danger {
+    background: rgba(248, 113, 113, 0.15);
+    color: var(--danger);
+    border-color: rgba(248, 113, 113, 0.35);
+  }
+  .btn-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>Settings</h1>
+
+  <!-- 1. Appearance -->
+  <div class="card">
+    <h2 class="card-title">Appearance</h2>
+    <div class="row">
+      <div class="row-info">
+        <div class="row-label">Theme</div>
+        <div class="row-desc">Choose Dark, Light, or match your Windows system theme</div>
+      </div>
+      <div class="pill-group">
+        <button class="pill-btn" id="themeDark" onclick="setSetting('theme','dark')">Dark</button>
+        <button class="pill-btn" id="themeLight" onclick="setSetting('theme','light')">Light</button>
+        <button class="pill-btn" id="themeSystem" onclick="setSetting('theme','system')">System</button>
+      </div>
+    </div>
+    <div class="row">
+      <div class="row-info">
+        <div class="row-label">New Tab Wallpaper</div>
+        <div class="row-desc">Choose a custom background image for the New Tab page</div>
+      </div>
+      <div class="btn-group">
+        <button class="btn" onclick="send('pickWallpaper')">Choose image…</button>
+        <button class="btn" onclick="send('clearWallpaper')">Reset default</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. Search Engine -->
+  <div class="card">
+    <h2 class="card-title">Search engine</h2>
+    <div class="row">
+      <div class="row-info">
+        <div class="row-label">Default search engine</div>
+        <div class="row-desc">Used in the sidebar address bar and on the New Tab page</div>
+      </div>
+      <div class="pill-group">
+        <button class="pill-btn" id="engGoogle" onclick="setSetting('searchEngine','google')">Google</button>
+        <button class="pill-btn" id="engYandex" onclick="setSetting('searchEngine','yandex')">Yandex</button>
+        <button class="pill-btn" id="engBrave" onclick="setSetting('searchEngine','brave')">Brave Search</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3. Startup -->
+  <div class="card">
+    <h2 class="card-title">Startup</h2>
+    <div class="row">
+      <div class="row-info">
+        <div class="row-label">On startup</div>
+        <div class="row-desc">Choose whether to restore your previous session or start fresh</div>
+      </div>
+      <div class="pill-group">
+        <button class="pill-btn" id="startupRestore" onclick="setSetting('reopenPreviousTabs','true')">Reopen previous tabs</button>
+        <button class="pill-btn" id="startupNewTab" onclick="setSetting('reopenPreviousTabs','false')">Open new tab page</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4. Privacy & Security -->
+  <div class="card">
+    <h2 class="card-title">Privacy &amp; security</h2>
+    <div class="row">
+      <div class="row-info">
+        <div class="row-label">Tracking prevention level</div>
+        <div class="row-desc">Blocks cross-site trackers and fingerprinting scripts</div>
+      </div>
+      <div class="pill-group">
+        <button class="pill-btn" id="tpStrict" onclick="setSetting('trackingPrevention','strict')">Strict</button>
+        <button class="pill-btn" id="tpBalanced" onclick="setSetting('trackingPrevention','balanced')">Balanced</button>
+      </div>
+    </div>
+    <div class="row">
+      <div class="row-info">
+        <div class="row-label">HTTPS-First mode</div>
+        <div class="row-desc">Automatically upgrade sites to HTTPS and warn before loading HTTP sites</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="chkHttps" onchange="toggleSetting('httpsFirstEnabled', this.checked)"><span class="slider"></span></label>
+    </div>
+    <div class="row">
+      <div class="row-info">
+        <div class="row-label">Microsoft Defender SmartScreen</div>
+        <div class="row-desc">Block phishing sites, malware websites, and dangerous downloads</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="chkSmartScreen" onchange="toggleSetting('smartScreenEnabled', this.checked)"><span class="slider"></span></label>
+    </div>
+    <div class="row">
+      <div class="row-info">
+        <div class="row-label">Block pop-up windows</div>
+        <div class="row-desc">Prevent websites from opening unrequested pop-up tabs</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="chkPopups" onchange="toggleSetting('blockPopups', this.checked)"><span class="slider"></span></label>
+    </div>
+    <div class="row">
+      <div class="row-info">
+        <div class="row-label">WebRTC IP leak protection</div>
+        <div class="row-desc">Prevent WebRTC from exposing local private network IP addresses</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="chkWebRtc" onchange="toggleSetting('webRtcLeakProtection', this.checked)"><span class="slider"></span></label>
+    </div>
+    <div class="row">
+      <div class="row-info">
+        <div class="row-label">Block third-party tracking cookies</div>
+        <div class="row-desc">Enforce strict cross-site tracking cookie isolation without breaking logins</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="chkCookies3p" onchange="toggleSetting('blockThirdPartyCookies', this.checked)"><span class="slider"></span></label>
+    </div>
+    <div class="row">
+      <div class="row-info">
+        <div class="row-label">Send Global Privacy Control (GPC) signal</div>
+        <div class="row-desc">Send Sec-GPC: 1 and navigator.globalPrivacyControl = true to websites</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="chkGpc" onchange="toggleSetting('globalPrivacyControl', this.checked)"><span class="slider"></span></label>
+    </div>
+    <div class="row">
+      <div class="row-info">
+        <div class="row-label">Warn before dangerous downloads</div>
+        <div class="row-desc">Ask for confirmation before downloading .exe, .msi, .bat, .cmd, .ps1, .vbs, or .scr files</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="chkWarnDl" onchange="toggleSetting('warnDangerousDownloads', this.checked)"><span class="slider"></span></label>
+    </div>
+  </div>
+
+  <!-- 5. Passwords & Autofill -->
+  <div class="card">
+    <h2 class="card-title">Passwords</h2>
+    <div class="row">
+      <div class="row-info">
+        <div class="row-label">Offer to save passwords</div>
+        <div class="row-desc">Save and fill login credentials securely in your local profile</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="chkPass" onchange="toggleSetting('offerSavePasswords', this.checked)"><span class="slider"></span></label>
+    </div>
+    <div class="row">
+      <div class="row-info">
+        <div class="row-label">Autofill forms</div>
+        <div class="row-desc">Automatically fill saved addresses and form fields</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="chkAutofill" onchange="toggleSetting('autofillForms', this.checked)"><span class="slider"></span></label>
+    </div>
+  </div>
+
+  <!-- 6. Clear Browsing Data -->
+  <div class="card">
+    <h2 class="card-title">Clear browsing data</h2>
+    <div class="row">
+      <div class="row-info">
+        <div class="row-label">Clear data now</div>
+        <div class="row-desc">Choose specific browsing data to remove immediately</div>
+      </div>
+      <div class="btn-group">
+        <button class="btn" onclick="send('clearData|cookies')">Clear cookies</button>
+        <button class="btn" onclick="send('clearData|cache')">Clear cache</button>
+        <button class="btn" onclick="send('clearData|history')">Clear history</button>
+        <button class="btn danger" onclick="send('clearData|all')">Clear everything</button>
+      </div>
+    </div>
+    <div class="row">
+      <div class="row-info">
+        <div class="row-label">Clear cookies and cache when closing the browser</div>
+        <div class="row-desc">Automatically wipe cookies and cached files on exit</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="chkClearExit" onchange="toggleSetting('clearOnExit', this.checked)"><span class="slider"></span></label>
+    </div>
+  </div>
+
+  <!-- 7. About -->
+  <div class="card">
+    <h2 class="card-title">About</h2>
+    <div class="row">
+      <div class="row-info">
+        <div class="row-label">Veloce Browser</div>
+        <div class="row-desc">Version 2.0 (64-bit Windows Desktop)</div>
+      </div>
+      <div class="row-desc" id="engineVersionLabel">Engine: Microsoft Edge WebView2</div>
+    </div>
+  </div>
+</div>
+
+<script>
+  function send(msg) {
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage(msg);
+    }
+  }
+
+  function setSetting(key, val) {
+    send('saveSetting|' + key + '|' + val);
+  }
+
+  function toggleSetting(key, checked) {
+    send('saveSetting|' + key + '|' + (checked ? 'true' : 'false'));
+  }
+
+  function applySettings(d) {
+    document.body.classList.toggle('light', !d.effectiveDark);
+
+    document.getElementById('themeDark').classList.toggle('active', d.theme === 'dark');
+    document.getElementById('themeLight').classList.toggle('active', d.theme === 'light');
+    document.getElementById('themeSystem').classList.toggle('active', d.theme === 'system');
+
+    document.getElementById('engGoogle').classList.toggle('active', d.searchEngine === 'google');
+    document.getElementById('engYandex').classList.toggle('active', d.searchEngine === 'yandex');
+    document.getElementById('engBrave').classList.toggle('active', d.searchEngine === 'brave');
+
+    document.getElementById('startupRestore').classList.toggle('active', !!d.reopenPreviousTabs);
+    document.getElementById('startupNewTab').classList.toggle('active', !d.reopenPreviousTabs);
+
+    document.getElementById('tpStrict').classList.toggle('active', d.trackingPrevention !== 'balanced');
+    document.getElementById('tpBalanced').classList.toggle('active', d.trackingPrevention === 'balanced');
+
+    document.getElementById('chkHttps').checked = !!d.httpsFirstEnabled;
+    document.getElementById('chkSmartScreen').checked = !!d.smartScreenEnabled;
+    document.getElementById('chkPopups').checked = !!d.blockPopups;
+    document.getElementById('chkWebRtc').checked = !!d.webRtcLeakProtection;
+    document.getElementById('chkCookies3p').checked = !!d.blockThirdPartyCookies;
+    document.getElementById('chkGpc').checked = !!d.globalPrivacyControl;
+    document.getElementById('chkWarnDl').checked = !!d.warnDangerousDownloads;
+    document.getElementById('chkPass').checked = !!d.offerSavePasswords;
+    document.getElementById('chkAutofill').checked = !!d.autofillForms;
+    document.getElementById('chkClearExit').checked = !!d.clearOnExit;
+
+    if (d.engineVersion) {
+      document.getElementById('engineVersionLabel').textContent = 'Engine: WebView2 Chromium ' + d.engineVersion;
+    }
+  }
+
+  if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.addEventListener('message', function(ev) {
+      var d = ev.data;
+      if (d && d.type === 'settings') {
+        applySettings(d);
+      }
+    });
+  }
+
+  window.addEventListener('load', function() {
+    send('requestSettings');
+  });
+</script>
+</body>
+</html>
