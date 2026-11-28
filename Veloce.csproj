@@ -24,6 +24,11 @@
     <Reference Include="System.Net.Http" />
   </ItemGroup>
 
+  <!-- Copy the local HTML/CSS/JS UI folder into the build output folder -->
+  <ItemGroup>
+    <None Include="ui\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <!-- Ensure x64 WebView2Loader.dll is always copied right next to Veloce.exe -->
   <Target Name="CopyWebView2NativeLoader" AfterTargets="Build">
     <ItemGroup>
