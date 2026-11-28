@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Security Warning</title>
+<style>
+  :root {
+    --bg: #1b1c1f;
+    --surface: #25262b;
+    --text: #e8e8ea;
+    --text-sec: #9a9ca3;
+    --accent: #5b8cff;
+    --danger: #ef4444;
+    --border: rgba(255, 255, 255, 0.1);
+  }
+  * {
+    box-sizing: border-box;
+    user-select: none;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .card {
+    max-width: 540px;
+    width: 92%;
+    background: var(--surface);
+    border: 1px solid rgba(239, 68, 68, 0.45);
+    border-top: 4px solid var(--danger);
+    border-radius: 14px;
+    padding: 28px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .icon-wrap {
+    width: 52px;
+    height: 52px;
+    border-radius: 12px;
+    background: rgba(239, 68, 68, 0.16);
+    color: var(--danger);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  h1 {
+    margin: 0;
+    font-size: 21px;
+    font-weight: 600;
+  }
+  p {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.55;
+    color: var(--text-sec);
+  }
+  .host-pill {
+    display: inline-block;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text);
+    padding: 4px 10px;
+    border-radius: 6px;
+    font-family: Consolas, monospace;
+    font-size: 13px;
+    word-break: break-all;
+  }
+  .error-code {
+    font-family: Consolas, monospace;
+    font-size: 12px;
+    color: var(--danger);
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 8px;
+    gap: 12px;
+  }
+  .btn-primary {
+    height: 38px;
+    padding: 0 20px;
+    border-radius: 9px;
+    border: none;
+    background: var(--accent);
+    color: #fff;
+    font-family: inherit;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn-primary:hover {
+    opacity: 0.92;
+  }
+  .unsafe-link {
+    background: transparent;
+    border: none;
+    color: var(--text-sec);
+    font-family: inherit;
+    font-size: 12.5px;
+    text-decoration: underline;
+    cursor: pointer;
+    padding: 6px 4px;
+  }
+  .unsafe-link:hover {
+    color: var(--danger);
+  }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="icon-wrap">
+    <svg width="28" height="28" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2">
+      <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+      <path d="M12 9v4M12 17h.01"/>
+    </svg>
+  </div>
+  <h1 id="warnTitle">This site does not support a secure connection</h1>
+  <div class="host-pill" id="warnHost">example.com</div>
+  <p id="warnDesc">
+    Veloce tried to upgrade your connection to HTTPS, but this website only supports unencrypted HTTP. Information you send or receive on this site could be read by others on the network.
+  </p>
+  <div class="error-code" id="warnCode"></div>
+
+  <div class="actions">
+    <button class="unsafe-link" id="btnProceed" onclick="proceedUnsafe()">Continue to unsafe site</button>
+    <button class="btn-primary" id="btnBack" onclick="goBackSafe()" autofocus>Go back</button>
+  </div>
+</div>
+
+<script>
+  function getParam(name) {
+    var match = new RegExp('[?&]' + name + '=([^&]*)').exec(window.location.search);
+    return match ? decodeURIComponent(match[1].replace(/\+/g, ' ')) : '';
+  }
+
+  var kind = getParam('kind') || 'http';
+  var targetUrl = getParam('url') || '';
+  var host = getParam('host') || targetUrl;
+  var err = getParam('error') || '';
+
+  document.getElementById('warnHost').textContent = host || targetUrl;
+  if (err) {
+    document.getElementById('warnCode').textContent = 'Reason: ' + err;
+  }
+
+  if (kind === 'cert') {
+    document.getElementById('warnTitle').textContent = 'Your connection is not private';
+    document.getElementById('warnDesc').textContent =
+      'This server presented an invalid or untrusted security certificate. Attackers might be trying to steal your information from ' + (host || 'this site') + ' (for example, passwords, messages, or credit cards).';
+    document.getElementById('btnProceed').textContent = 'Proceed anyway (unsafe)';
+  } else {
+    document.getElementById('warnTitle').textContent = 'This site does not support a secure connection';
+    document.getElementById('warnDesc').textContent =
+      'HTTPS-First mode is enabled. This website does not support an encrypted HTTPS connection, so any data you view or enter could be intercepted.';
+    document.getElementById('btnProceed').textContent = 'Continue to unsafe site';
+  }
+
+  function send(msg) {
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage(msg);
+    }
+  }
+
+  function goBackSafe() {
+    send('warningGoBack');
+  }
+
+  function proceedUnsafe() {
+    send('warningProceed|' + kind + '|' + host + '|' + targetUrl);
+  }
+</script>
+</body>
+</html>
