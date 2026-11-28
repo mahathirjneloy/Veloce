@@ -1,0 +1,1036 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Sidebar</title>
+<style>
+  :root {
+    --bg: #1b1c1f;
+    --surface: #25262b;
+    --hover: #2f3036;
+    --active: #34363d;
+    --text: #e8e8ea;
+    --text-sec: #9a9ca3;
+    --accent: #5b8cff;
+    --border: rgba(255, 255, 255, 0.08);
+    --danger: #f87171;
+    --success: #4ade80;
+    --shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  }
+  body.light {
+    --bg: #f3f4f6;
+    --surface: #ffffff;
+    --hover: #e5e7eb;
+    --active: #dbeafe;
+    --text: #111827;
+    --text-sec: #6b7280;
+    --accent: #2563eb;
+    --border: rgba(0, 0, 0, 0.1);
+    --shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  }
+  body.private {
+    --accent: #a855f7;
+    --active: #36284b;
+  }
+  * {
+    box-sizing: border-box;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    font-size: 13px;
+    overflow: hidden;
+  }
+  .sidebar {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    padding: 8px;
+    gap: 8px;
+  }
+  /* Top Navigation Row */
+  .top-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+  }
+  .nav-group {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .icon-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 150ms ease, color 150ms ease, opacity 150ms ease;
+    padding: 0;
+  }
+  .icon-btn:hover:not(:disabled) {
+    background: var(--hover);
+  }
+  .icon-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+  .icon-btn svg {
+    width: 16px;
+    height: 16px;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .private-badge {
+    display: none;
+    background: rgba(168, 85, 247, 0.2);
+    color: #d8b4fe;
+    border: 1px solid rgba(168, 85, 247, 0.45);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+  body.private .private-badge {
+    display: inline-block;
+  }
+  /* Address Bar & Shield Row */
+  .url-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    position: relative;
+  }
+  .url-box {
+    flex: 1;
+    height: 36px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    padding: 0 6px;
+    gap: 4px;
+    transition: border-color 150ms ease;
+    min-width: 0;
+  }
+  .url-box.focused {
+    border-color: var(--accent);
+  }
+  .engine-btn {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: none;
+    padding: 0;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    background: transparent;
+    transition: transform 150ms ease;
+  }
+  .engine-btn:hover {
+    transform: scale(1.06);
+  }
+  .lock-btn {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    border: none;
+    background: transparent;
+    color: var(--text-sec);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    flex-shrink: 0;
+  }
+  .lock-btn:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .lock-btn.insecure {
+    color: var(--danger);
+  }
+  .lock-btn svg {
+    width: 14px;
+    height: 14px;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 1.9;
+  }
+  .url-input-wrap {
+    flex: 1;
+    position: relative;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+  #urlInput {
+    width: 100%;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12.5px;
+    padding: 0 2px;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  #domainDisplay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    padding: 0 2px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: text;
+    background: var(--surface);
+  }
+  .url-box.focused #domainDisplay {
+    display: none;
+  }
+  .shield-btn {
+    width: 34px;
+    height: 36px;
+    border-radius: 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--success);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 150ms ease;
+  }
+  .shield-btn.off {
+    color: var(--text-sec);
+  }
+  .shield-btn:hover {
+    background: var(--hover);
+  }
+  .shield-btn svg {
+    width: 16px;
+    height: 16px;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 1.9;
+  }
+  /* Popups (Search Engine Menu, Lock Menu, Context Menu) */
+  .popup-menu {
+    position: fixed;
+    z-index: 200;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    box-shadow: var(--shadow);
+    padding: 6px;
+    display: none;
+    min-width: 190px;
+  }
+  .popup-menu.open {
+    display: block;
+  }
+  .menu-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-sec);
+    padding: 4px 8px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .menu-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 8px;
+    border-radius: 7px;
+    cursor: pointer;
+    font-size: 12.5px;
+    color: var(--text);
+    transition: background 120ms ease;
+  }
+  .menu-item:hover {
+    background: var(--hover);
+  }
+  .menu-item-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .menu-sep {
+    height: 1px;
+    background: var(--border);
+    margin: 4px 0;
+  }
+  .perm-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 8px;
+    font-size: 12px;
+    color: var(--text-sec);
+  }
+  .perm-badge {
+    font-weight: 600;
+    color: var(--text);
+    text-transform: capitalize;
+  }
+  /* Inline Notice Banners (Permission Request / Popup Blocked) */
+  .banner {
+    display: none;
+    background: var(--surface);
+    border: 1px solid var(--accent);
+    border-radius: 10px;
+    padding: 8px;
+    font-size: 12px;
+    gap: 6px;
+    flex-direction: column;
+  }
+  .banner.show {
+    display: flex;
+  }
+  .banner-actions {
+    display: flex;
+    gap: 6px;
+    justify-content: flex-end;
+  }
+  .btn-small {
+    border: 1px solid var(--border);
+    background: var(--hover);
+    color: var(--text);
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn-small.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  /* Pinned Tabs Grid */
+  .pinned-grid {
+    display: none;
+    grid-template-columns: repeat(auto-fill, minmax(38px, 1fr));
+    gap: 6px;
+  }
+  .pinned-grid.has-items {
+    display: grid;
+  }
+  .pin-tile {
+    height: 38px;
+    border-radius: 9px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    position: relative;
+    transition: background 150ms ease, border-color 150ms ease;
+  }
+  .pin-tile:hover {
+    background: var(--hover);
+  }
+  .pin-tile.active {
+    background: var(--active);
+    border-color: var(--accent);
+  }
+  .pin-tile img {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+  }
+  /* Vertical Tabs List */
+  .tabs-list {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-right: 2px;
+  }
+  .tabs-list::-webkit-scrollbar {
+    width: 4px;
+  }
+  .tabs-list::-webkit-scrollbar-thumb {
+    background: var(--hover);
+    border-radius: 4px;
+  }
+  .tab-item {
+    height: 36px;
+    border-radius: 9px;
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    border: 1px solid transparent;
+    transition: background 150ms ease;
+    flex-shrink: 0;
+  }
+  .tab-item:hover {
+    background: var(--hover);
+  }
+  .tab-item.active {
+    background: var(--active);
+    border-color: var(--border);
+  }
+  .tab-fav {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .tab-fav img {
+    width: 16px;
+    height: 16px;
+    border-radius: 3px;
+  }
+  .tab-title {
+    flex: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 12.5px;
+  }
+  .tab-audio, .tab-close {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    border: none;
+    background: transparent;
+    color: var(--text-sec);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    flex-shrink: 0;
+  }
+  .tab-audio:hover, .tab-close:hover {
+    background: rgba(255, 255, 255, 0.12);
+    color: var(--text);
+  }
+  .tab-close {
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+  .tab-item:hover .tab-close, .tab-item.active .tab-close {
+    opacity: 1;
+  }
+  /* New Tab Button */
+  .newtab-btn {
+    height: 34px;
+    border-radius: 9px;
+    border: 1px dashed var(--border);
+    background: transparent;
+    color: var(--text-sec);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 10px;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    transition: background 150ms ease, color 150ms ease;
+  }
+  .newtab-btn:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+  /* Bottom Toolbar */
+  .bottom-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+  }
+</style>
+</head>
+<body>
+<div class="sidebar">
+  <!-- 1. Top Navigation Row -->
+  <div class="top-row">
+    <div class="nav-group">
+      <button class="icon-btn" id="btnBack" title="Back (Alt+Left)" onclick="send('back')">
+        <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+      </button>
+      <button class="icon-btn" id="btnForward" title="Forward (Alt+Right)" onclick="send('forward')">
+        <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+      </button>
+      <button class="icon-btn" id="btnReload" title="Reload (F5)" onclick="send('reload')">
+        <svg id="iconReload" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+      </button>
+    </div>
+    <span class="private-badge">Private</span>
+    <button class="icon-btn" title="Collapse sidebar (Ctrl+Shift+B)" onclick="send('toggleSidebar')">
+      <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/></svg>
+    </button>
+  </div>
+
+  <!-- 2. Address Bar & Shield -->
+  <div class="url-row">
+    <div class="url-box" id="urlBox">
+      <button class="engine-btn" id="btnEngine" title="Switch search engine" onclick="toggleEngineMenu(event)"></button>
+      <button class="lock-btn" id="btnLock" title="Site security & permissions" onclick="toggleLockMenu(event)">
+        <svg id="iconLock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+      </button>
+      <div class="url-input-wrap" onclick="focusUrlInput()">
+        <input id="urlInput" type="text" spellcheck="false" autocomplete="off" placeholder="Search or enter address" />
+        <div id="domainDisplay">New Tab</div>
+      </div>
+    </div>
+    <button class="shield-btn" id="btnShield" title="Ad Blocker & Shield settings" onclick="toggleShieldMenu(event)">
+      <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+    </button>
+  </div>
+
+  <!-- Permission Prompt Banner -->
+  <div class="banner" id="permBanner">
+    <div id="permText">Site wants permission</div>
+    <div class="banner-actions">
+      <button class="btn-small" onclick="answerPerm('block')">Block</button>
+      <button class="btn-small primary" onclick="answerPerm('allow')">Allow</button>
+    </div>
+  </div>
+
+  <!-- Pop-up Blocked Banner -->
+  <div class="banner" id="popupBanner">
+    <div id="popupText">Pop-up blocked</div>
+    <div class="banner-actions">
+      <button class="btn-small" onclick="hidePopupBanner()">Dismiss</button>
+      <button class="btn-small primary" onclick="allowPopupHost()">Allow for this site</button>
+    </div>
+  </div>
+
+  <!-- 4. Pinned Tabs Section -->
+  <div class="pinned-grid" id="pinnedGrid"></div>
+
+  <!-- 5. Vertical Tab List -->
+  <div class="tabs-list" id="tabsList"></div>
+
+  <!-- 6. + New Tab Button -->
+  <button class="newtab-btn" onclick="send('newTab')">
+    <svg width="15" height="15" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+    <span>New tab</span>
+  </button>
+
+  <!-- 7. Bottom Row Icons -->
+  <div class="bottom-row">
+    <button class="icon-btn" title="Downloads" onclick="send('openDownloads')">
+      <svg viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4-4m4 4l4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+    </button>
+    <button class="icon-btn" title="New Private Window (Ctrl+Shift+N)" onclick="send('openPrivateWindow')">
+      <svg viewBox="0 0 24 24"><path d="M2 12h20"/><path d="M5 12l2-6h10l2 6"/><circle cx="7.5" cy="16.5" r="2.5"/><circle cx="16.5" cy="16.5" r="2.5"/><path d="M10 16.5h4"/></svg>
+    </button>
+    <button class="icon-btn" title="Settings" onclick="send('openSettings')">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+    </button>
+    <button class="icon-btn" title="Clear browsing data (Ctrl+Shift+Delete)" onclick="send('clearData|all')">
+      <svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+    </button>
+  </div>
+</div>
+
+<!-- Search Engine Dropdown Menu -->
+<div class="popup-menu" id="engineMenu">
+  <div class="menu-title">Search Engine</div>
+  <div class="menu-item" onclick="chooseEngine('google')">
+    <div class="menu-item-left"><span id="badgeGoogle"></span><span>Google</span></div>
+    <span id="chkGoogle"></span>
+  </div>
+  <div class="menu-item" onclick="chooseEngine('yandex')">
+    <div class="menu-item-left"><span id="badgeYandex"></span><span>Yandex</span></div>
+    <span id="chkYandex"></span>
+  </div>
+  <div class="menu-item" onclick="chooseEngine('brave')">
+    <div class="menu-item-left"><span id="badgeBrave"></span><span>Brave Search</span></div>
+    <span id="chkBrave"></span>
+  </div>
+</div>
+
+<!-- Lock / Site Security & Permissions Popup -->
+<div class="popup-menu" id="lockMenu">
+  <div class="menu-title" id="lockStatusTitle">Connection is secure</div>
+  <div class="menu-sep"></div>
+  <div class="menu-title">Site Permissions</div>
+  <div class="perm-row"><span>Camera</span><span class="perm-badge" id="pCam">Ask</span></div>
+  <div class="perm-row"><span>Microphone</span><span class="perm-badge" id="pMic">Ask</span></div>
+  <div class="perm-row"><span>Location</span><span class="perm-badge" id="pLoc">Ask</span></div>
+  <div class="perm-row"><span>Notifications</span><span class="perm-badge" id="pNotif">Block</span></div>
+  <div class="menu-sep"></div>
+  <div class="menu-item" onclick="resetPermissions()">Reset permissions for this site</div>
+</div>
+
+<!-- Shield Popup -->
+<div class="popup-menu" id="shieldMenu">
+  <div class="menu-title">Ad & Tracker Blocker</div>
+  <div class="menu-item" onclick="toggleSiteAdblock()">
+    <span id="shieldToggleLabel">Ad blocking: ON for this site</span>
+  </div>
+  <div class="menu-sep"></div>
+  <div class="menu-item" onclick="openUblockDashboard()">Open uBlock Origin Lite Dashboard</div>
+</div>
+
+<!-- Tab Right-Click Context Menu -->
+<div class="popup-menu" id="tabContextMenu">
+  <div class="menu-item" onclick="ctxAction('newTab')">New tab</div>
+  <div class="menu-item" onclick="ctxAction('duplicateTab')">Duplicate</div>
+  <div class="menu-item" id="ctxPinLabel" onclick="ctxAction('pinTab')">Pin tab</div>
+  <div class="menu-item" id="ctxMuteLabel" onclick="ctxAction('muteTab')">Mute tab</div>
+  <div class="menu-item" onclick="ctxAction('reloadTab')">Reload</div>
+  <div class="menu-sep"></div>
+  <div class="menu-item" onclick="ctxAction('closeTab')">Close</div>
+  <div class="menu-item" onclick="ctxAction('closeOtherTabs')">Close other tabs</div>
+</div>
+
+<script>
+  var state = {
+    searchEngine: 'google',
+    activeTabId: -1,
+    activeUrl: '',
+    activeHost: '',
+    isSecure: true,
+    adblockEnabled: true,
+    permissions: {},
+    tabs: []
+  };
+  var ctxTabId = -1;
+  var draggedTabId = null;
+  var activePermPromptId = -1;
+  var blockedPopupHost = '';
+  var blockedPopupUrl = '';
+
+  function send(msg) {
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage(msg);
+    }
+  }
+
+  function engineSvg(engine) {
+    if (engine === 'yandex') {
+      return '<svg width="20" height="20" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#FC3F1D"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="700" font-family="Segoe UI, sans-serif">Я</text></svg>';
+    }
+    if (engine === 'brave') {
+      return '<svg width="20" height="20" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#FB542B"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="700" font-family="Segoe UI, sans-serif">B</text></svg>';
+    }
+    return '<svg width="20" height="20" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#4285F4"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="700" font-family="Segoe UI, sans-serif">G</text></svg>';
+  }
+
+  function globeSvg() {
+    return '<svg width="15" height="15" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>';
+  }
+
+  document.getElementById('badgeGoogle').innerHTML = engineSvg('google');
+  document.getElementById('badgeYandex').innerHTML = engineSvg('yandex');
+  document.getElementById('badgeBrave').innerHTML = engineSvg('brave');
+
+  var urlInput = document.getElementById('urlInput');
+  var urlBox = document.getElementById('urlBox');
+
+  function focusUrlInput() {
+    urlBox.classList.add('focused');
+    urlInput.focus();
+    urlInput.select();
+    updatePopupState();
+  }
+
+  urlInput.addEventListener('focus', function() {
+    urlBox.classList.add('focused');
+    urlInput.select();
+    updatePopupState();
+  });
+
+  urlInput.addEventListener('blur', function() {
+    urlBox.classList.remove('focused');
+    syncAddressBarText();
+    updatePopupState();
+  });
+
+  urlInput.addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      var val = urlInput.value.trim();
+      if (val) {
+        send('nav|' + val);
+        urlInput.blur();
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      closeAllMenus();
+      urlInput.blur();
+    }
+  });
+
+  function syncAddressBarText() {
+    var display = document.getElementById('domainDisplay');
+    var u = state.activeUrl || '';
+    if (u.indexOf('https://app.browser/newtab.html') === 0) {
+      if (!urlBox.classList.contains('focused')) urlInput.value = '';
+      display.textContent = 'Search or enter address';
+      display.style.fontWeight = '400';
+      display.style.color = 'var(--text-sec)';
+    } else if (u.indexOf('https://app.browser/settings.html') === 0) {
+      if (!urlBox.classList.contains('focused')) urlInput.value = 'veloce://settings';
+      display.textContent = 'Veloce Settings';
+      display.style.fontWeight = '600';
+      display.style.color = 'var(--text)';
+    } else {
+      if (!urlBox.classList.contains('focused')) urlInput.value = u;
+      display.textContent = state.activeHost || u || 'New Tab';
+      display.style.fontWeight = '600';
+      display.style.color = 'var(--text)';
+    }
+  }
+
+  function closeAllMenus() {
+    document.getElementById('engineMenu').classList.remove('open');
+    document.getElementById('lockMenu').classList.remove('open');
+    document.getElementById('shieldMenu').classList.remove('open');
+    document.getElementById('tabContextMenu').classList.remove('open');
+    updatePopupState();
+  }
+
+  function updatePopupState() {
+    var anyOpen =
+      urlBox.classList.contains('focused') ||
+      document.getElementById('engineMenu').classList.contains('open') ||
+      document.getElementById('lockMenu').classList.contains('open') ||
+      document.getElementById('shieldMenu').classList.contains('open') ||
+      document.getElementById('tabContextMenu').classList.contains('open') ||
+      document.getElementById('permBanner').classList.contains('show');
+    send('popupState|' + (anyOpen ? 'open' : 'closed'));
+  }
+
+  function toggleEngineMenu(e) {
+    e.stopPropagation();
+    var m = document.getElementById('engineMenu');
+    var wasOpen = m.classList.contains('open');
+    closeAllMenus();
+    if (!wasOpen) {
+      m.style.left = '8px';
+      m.style.top = '86px';
+      m.classList.add('open');
+    }
+    updatePopupState();
+  }
+
+  function chooseEngine(eng) {
+    closeAllMenus();
+    send('setSearchEngine|' + eng);
+  }
+
+  function toggleLockMenu(e) {
+    e.stopPropagation();
+    var m = document.getElementById('lockMenu');
+    var wasOpen = m.classList.contains('open');
+    closeAllMenus();
+    if (!wasOpen) {
+      m.style.left = '8px';
+      m.style.top = '86px';
+      m.classList.add('open');
+    }
+    updatePopupState();
+  }
+
+  function toggleShieldMenu(e) {
+    e.stopPropagation();
+    var m = document.getElementById('shieldMenu');
+    var wasOpen = m.classList.contains('open');
+    closeAllMenus();
+    if (!wasOpen) {
+      m.style.right = '8px';
+      m.style.top = '86px';
+      m.classList.add('open');
+    }
+    updatePopupState();
+  }
+
+  function toggleSiteAdblock() {
+    closeAllMenus();
+    if (state.activeHost) {
+      send('toggleSiteAdblock|' + state.activeHost);
+    }
+  }
+
+  function openUblockDashboard() {
+    closeAllMenus();
+    send('openShieldDashboard');
+  }
+
+  function resetPermissions() {
+    closeAllMenus();
+    if (state.activeHost) {
+      send('resetSitePermissions|' + state.activeHost);
+    }
+  }
+
+  function answerPerm(decision) {
+    document.getElementById('permBanner').classList.remove('show');
+    if (activePermPromptId > 0) {
+      send('permissionDecision|' + activePermPromptId + '|' + decision);
+      activePermPromptId = -1;
+    }
+    updatePopupState();
+  }
+
+  function hidePopupBanner() {
+    document.getElementById('popupBanner').classList.remove('show');
+  }
+
+  function allowPopupHost() {
+    document.getElementById('popupBanner').classList.remove('show');
+    if (blockedPopupHost) {
+      send('allowPopupHost|' + blockedPopupHost + '|' + blockedPopupUrl);
+    }
+  }
+
+  function ctxAction(act) {
+    var id = ctxTabId;
+    closeAllMenus();
+    if (act === 'newTab') send('newTab');
+    else if (id > 0) send(act + '|' + id);
+  }
+
+  document.addEventListener('click', function() {
+    closeAllMenus();
+  });
+
+  document.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape') {
+      closeAllMenus();
+    }
+  });
+
+  function renderTabs() {
+    var pinnedGrid = document.getElementById('pinnedGrid');
+    var tabsList = document.getElementById('tabsList');
+    pinnedGrid.innerHTML = '';
+    tabsList.innerHTML = '';
+
+    var pinnedCount = 0;
+
+    for (var i = 0; i < state.tabs.length; i++) {
+      (function(tab) {
+        if (tab.pinned) {
+          pinnedCount++;
+          var tile = document.createElement('div');
+          tile.className = 'pin-tile' + (tab.id === state.activeTabId ? ' active' : '');
+          tile.title = tab.title || 'Pinned Tab';
+          tile.draggable = true;
+
+          if (tab.favicon) {
+            var img = document.createElement('img');
+            img.src = tab.favicon;
+            img.onerror = function() { tile.innerHTML = globeSvg(); };
+            tile.appendChild(img);
+          } else {
+            tile.innerHTML = globeSvg();
+          }
+
+          tile.onclick = function() { send('selectTab|' + tab.id); };
+          tile.onauxclick = function(ev) { if (ev.button === 1) send('closeTab|' + tab.id); };
+          tile.oncontextmenu = function(ev) { openTabContextMenu(ev, tab); };
+          setupDragEvents(tile, tab.id);
+          pinnedGrid.appendChild(tile);
+        } else {
+          var row = document.createElement('div');
+          row.className = 'tab-item' + (tab.id === state.activeTabId ? ' active' : '');
+          row.draggable = true;
+
+          var fav = document.createElement('div');
+          fav.className = 'tab-fav';
+          if (tab.favicon) {
+            var fimg = document.createElement('img');
+            fimg.src = tab.favicon;
+            fimg.onerror = function() { fav.innerHTML = globeSvg(); };
+            fav.appendChild(fimg);
+          } else {
+            fav.innerHTML = globeSvg();
+          }
+
+          var title = document.createElement('div');
+          title.className = 'tab-title';
+          title.textContent = tab.title || 'New Tab';
+
+          row.appendChild(fav);
+          row.appendChild(title);
+
+          if (tab.playingAudio || tab.muted) {
+            var aud = document.createElement('button');
+            aud.className = 'tab-audio';
+            aud.title = tab.muted ? 'Unmute tab' : 'Mute tab';
+            aud.innerHTML = tab.muted
+              ? '<svg width="14" height="14" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M23 9l-6 6M17 9l6 6"/></svg>'
+              : '<svg width="14" height="14" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
+            aud.onclick = function(ev) {
+              ev.stopPropagation();
+              send('muteTab|' + tab.id);
+            };
+            row.appendChild(aud);
+          }
+
+          var closeBtn = document.createElement('button');
+          closeBtn.className = 'tab-close';
+          closeBtn.title = 'Close tab (Ctrl+W)';
+          closeBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>';
+          closeBtn.onclick = function(ev) {
+            ev.stopPropagation();
+            send('closeTab|' + tab.id);
+          };
+
+          row.appendChild(closeBtn);
+
+          row.onclick = function() { send('selectTab|' + tab.id); };
+          row.onauxclick = function(ev) { if (ev.button === 1) send('closeTab|' + tab.id); };
+          row.oncontextmenu = function(ev) { openTabContextMenu(ev, tab); };
+          setupDragEvents(row, tab.id);
+
+          tabsList.appendChild(row);
+        }
+      })(state.tabs[i]);
+    }
+
+    if (pinnedCount > 0) pinnedGrid.classList.add('has-items');
+    else pinnedGrid.classList.remove('has-items');
+  }
+
+  function setupDragEvents(el, tabId) {
+    el.ondragstart = function(e) {
+      draggedTabId = tabId;
+      e.dataTransfer.effectAllowed = 'move';
+    };
+    el.ondragover = function(e) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+    };
+    el.ondrop = function(e) {
+      e.preventDefault();
+      if (draggedTabId && draggedTabId !== tabId) {
+        send('reorderTab|' + draggedTabId + '|' + tabId);
+      }
+      draggedTabId = null;
+    };
+  }
+
+  function openTabContextMenu(ev, tab) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    closeAllMenus();
+    ctxTabId = tab.id;
+    document.getElementById('ctxPinLabel').textContent = tab.pinned ? 'Unpin tab' : 'Pin tab';
+    document.getElementById('ctxMuteLabel').textContent = tab.muted ? 'Unmute tab' : 'Mute tab';
+
+    var m = document.getElementById('tabContextMenu');
+    m.classList.add('open');
+    var x = Math.min(ev.clientX, window.innerWidth - 195);
+    var y = Math.min(ev.clientY, window.innerHeight - 230);
+    m.style.left = Math.max(4, x) + 'px';
+    m.style.top = Math.max(4, y) + 'px';
+    updatePopupState();
+  }
+
+  function applyState(data) {
+    state = data;
+
+    document.body.classList.toggle('light', !data.effectiveDark);
+    document.body.classList.toggle('private', !!data.isPrivate);
+
+    document.getElementById('btnBack').disabled = !data.canGoBack;
+    document.getElementById('btnForward').disabled = !data.canGoForward;
+    document.getElementById('iconReload').innerHTML = data.isLoading
+      ? '<path d="M18 6L6 18M6 6l12 12"/>'
+      : '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>';
+
+    document.getElementById('btnEngine').innerHTML = engineSvg(data.searchEngine);
+    document.getElementById('chkGoogle').textContent = data.searchEngine === 'google' ? '✓' : '';
+    document.getElementById('chkYandex').textContent = data.searchEngine === 'yandex' ? '✓' : '';
+    document.getElementById('chkBrave').textContent = data.searchEngine === 'brave' ? '✓' : '';
+
+    var lockBtn = document.getElementById('btnLock');
+    var iconLock = document.getElementById('iconLock');
+    if (data.isSecure) {
+      lockBtn.classList.remove('insecure');
+      iconLock.innerHTML = '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>';
+      document.getElementById('lockStatusTitle').textContent = 'Connection is secure';
+    } else {
+      lockBtn.classList.add('insecure');
+      iconLock.innerHTML = '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/>';
+      document.getElementById('lockStatusTitle').textContent = 'Not secure';
+    }
+
+    var p = data.permissions || {};
+    document.getElementById('pCam').textContent = p.camera || 'ask';
+    document.getElementById('pMic').textContent = p.microphone || 'ask';
+    document.getElementById('pLoc').textContent = p.geolocation || 'ask';
+    document.getElementById('pNotif').textContent = p.notifications || 'block';
+
+    var shieldBtn = document.getElementById('btnShield');
+    shieldBtn.classList.toggle('off', !data.adblockEnabled);
+    document.getElementById('shieldToggleLabel').textContent = data.adblockEnabled
+      ? 'Ad blocking: ON for this site (Click to pause)'
+      : 'Ad blocking: OFF for this site (Click to enable)';
+
+    syncAddressBarText();
+    renderTabs();
+  }
+
+  if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.addEventListener('message', function(ev) {
+      var d = ev.data;
+      if (!d) return;
+      if (d.type === 'state') {
+        applyState(d);
+      } else if (d.type === 'focusAddressBar') {
+        focusUrlInput();
+      } else if (d.type === 'permissionPrompt') {
+        activePermPromptId = d.id;
+        document.getElementById('permText').textContent = d.host + ' wants to ' + d.permission;
+        document.getElementById('permBanner').classList.add('show');
+        updatePopupState();
+      } else if (d.type === 'popupBlocked') {
+        blockedPopupHost = d.host || '';
+        blockedPopupUrl = d.url || '';
+        document.getElementById('popupText').textContent = 'Pop-up blocked on ' + (d.host || 'this site');
+        document.getElementById('popupBanner').classList.add('show');
+      }
+    });
+  }
+</script>
+</body>
+</html>
