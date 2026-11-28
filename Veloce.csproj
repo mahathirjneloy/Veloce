@@ -17,25 +17,30 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="All" />
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" GeneratePathProperty="true" />
   </ItemGroup>
 
   <ItemGroup>
     <Reference Include="System.Net.Http" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
   </ItemGroup>
 
-  <!-- Copy the local HTML/CSS/JS UI folder into the build output folder.
-       "Update" (not "Include") avoids a duplicate-item build error, because the SDK already includes these files. -->
+  <!-- Files stored inside Veloce.exe. payload.zip (ui + uBlock) is created by the GitHub workflow. -->
   <ItemGroup>
-    <None Update="ui\**" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="payload.zip" LogicalName="payload.zip" WithCulture="false" />
+    <EmbeddedResource Include="$(PkgMicrosoft_Web_WebView2)\runtimes\win-x64\native\WebView2Loader.dll" LogicalName="WebView2Loader.dll" WithCulture="false" />
   </ItemGroup>
 
-  <!-- Ensure x64 WebView2Loader.dll is always copied right next to Veloce.exe -->
-  <Target Name="CopyWebView2NativeLoader" AfterTargets="Build">
+  <!-- Also store the two managed WebView2 DLLs inside the exe -->
+  <Target Name="EmbedWebView2Dlls" AfterTargets="ResolveAssemblyReferences">
     <ItemGroup>
-      <_WebView2X64Loader Include="$(OutDir)runtimes\win-x64\native\WebView2Loader.dll" Condition="Exists('$(OutDir)runtimes\win-x64\native\WebView2Loader.dll')" />
+      <_WebView2Dll Include="@(ReferenceCopyLocalPaths)" Condition="'%(Filename)%(Extension)' == 'Microsoft.Web.WebView2.Core.dll' Or '%(Filename)%(Extension)' == 'Microsoft.Web.WebView2.WinForms.dll'" />
+      <EmbeddedResource Include="@(_WebView2Dll)">
+        <LogicalName>%(Filename)%(Extension)</LogicalName>
+        <WithCulture>false</WithCulture>
+      </EmbeddedResource>
     </ItemGroup>
-    <Copy SourceFiles="@(_WebView2X64Loader)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" Condition="'@(_WebView2X64Loader)' != ''" />
   </Target>
 
 </Project>

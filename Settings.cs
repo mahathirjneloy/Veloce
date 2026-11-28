@@ -43,7 +43,7 @@ namespace Veloce
         // Clear on exit
         public bool ClearOnExit = false;
 
-        // Custom wallpaper filename stored inside %LOCALAPPDATA%\Veloce\wallpaper\
+        // Custom wallpaper filename stored inside Data\wallpaper\ next to Veloce.exe
         public string WallpaperFile = "";
 
         // Persisted tabs & shortcuts
@@ -57,7 +57,7 @@ namespace Veloce
         // Per-site adblock disabled hosts
         public HashSet<string> AdBlockDisabledHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-                public static string GetAppDataDirectory()
+        public static string GetAppDataDirectory()
         {
             // Portable mode: all data lives in a "Data" folder next to Veloce.exe
             string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Data");

@@ -234,8 +234,8 @@ namespace Veloce
                     }
                 }
 
-                // 2. Otherwise load it from the extensions\ublock folder next to Veloce.exe
-                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                // 2. Otherwise load it from the extensions\ublock folder unpacked from Veloce.exe
+                string baseDir = PortableFiles.Folder;
                 string extDir = Path.Combine(baseDir, "extensions", "ublock");
                 string resolvedManifestDir = FindManifestDirectory(extDir);
 

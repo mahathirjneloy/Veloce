@@ -297,7 +297,7 @@ namespace Veloce
         {
             try
             {
-                string uiFolder = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ui");
+                string uiFolder = Path.Combine(PortableFiles.Folder, "ui");
                 if (Directory.Exists(uiFolder))
                 {
                     core.SetVirtualHostNameToFolderMapping("app.browser", uiFolder, CoreWebView2HostResourceAccessKind.DenyCors);
