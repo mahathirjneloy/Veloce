@@ -8,7 +8,7 @@ namespace Veloce
 {
     public class AdBlocker
     {
-        private bool _initialized;
+        private Task _initTask;
         private bool _extensionLoaded;
         private bool _useFallbackBlocker;
         private string _extensionId;
@@ -16,8 +16,9 @@ namespace Veloce
         private readonly Settings _settings;
         private readonly Action<string> _statusLogger;
 
-        // 100 most common ad, analytics, and tracking domains for the built-in fallback blocker
-        private static readonly string[] BlockedDomains = new string[]
+        // Common ad, analytics and tracking domains for the built-in fallback blocker
+        // (only used if uBlock Origin Lite cannot be loaded)
+        private static readonly HashSet<string> BlockedDomains = new HashSet<string>(new string[]
         {
             "doubleclick.net",
             "googlesyndication.com",
@@ -62,7 +63,6 @@ namespace Veloce
             "demdex.net",
             "omtrdc.net",
             "2o7.net",
-            "EverestTech.net",
             "scorecardresearch.com",
             "quantserve.com",
             "quantcount.com",
@@ -92,13 +92,10 @@ namespace Veloce
             "chartbeat.com",
             "chartbeat.net",
             "parsely.com",
-            "newrelic.com",
             "nr-data.net",
             "bugsnag.com",
-            "AppsFlyer.com",
+            "appsflyer.com",
             "adjust.com",
-            "branch.io",
-            "app.link",
             "kochava.com",
             "singular.net",
             "tapad.com",
@@ -119,7 +116,7 @@ namespace Veloce
             "trafficjunky.net",
             "adsterra.com",
             "clickadu.com"
-        };
+        }, StringComparer.OrdinalIgnoreCase);
 
         public bool IsExtensionLoaded
         {
@@ -188,16 +185,22 @@ namespace Veloce
             return null;
         }
 
-        // Loads uBlock Origin Lite into the profile once, or activates fallback blocker on error
-        public async Task EnsureInitializedAsync(CoreWebView2 webView)
+        // Every tab waits for the SAME loading task, so no tab decides too early whether the fallback is needed
+        public Task EnsureInitializedAsync(CoreWebView2 webView)
         {
-            if (_initialized || webView == null)
+            if (_initTask == null)
             {
-                return;
+                if (webView == null)
+                {
+                    return Task.FromResult(true);
+                }
+                _initTask = InitializeCoreAsync(webView);
             }
+            return _initTask;
+        }
 
-            _initialized = true;
-
+        private async Task InitializeCoreAsync(CoreWebView2 webView)
+        {
             try
             {
                 CoreWebView2Profile profile = webView.Profile;
@@ -207,7 +210,7 @@ namespace Veloce
                     return;
                 }
 
-                // 1. Check if uBlock Origin Lite is already installed in this profile
+                // 1. Already installed in this profile?
                 IReadOnlyList<CoreWebView2BrowserExtension> installed = await profile.GetBrowserExtensionsAsync();
                 if (installed != null)
                 {
@@ -225,14 +228,13 @@ namespace Veloce
                                 }
                                 _extensionId = ext.Id;
                                 _extensionLoaded = true;
-                                LogStatus("uBlock Origin Lite active.");
                                 return;
                             }
                         }
                     }
                 }
 
-                // 2. Otherwise load it from extensions\ublock next to Veloce.exe
+                // 2. Otherwise load it from the extensions\ublock folder next to Veloce.exe
                 string baseDir = AppDomain.CurrentDomain.BaseDirectory;
                 string extDir = Path.Combine(baseDir, "extensions", "ublock");
                 string resolvedManifestDir = FindManifestDirectory(extDir);
@@ -252,19 +254,25 @@ namespace Veloce
                 }
                 else
                 {
-                    EnableFallback("uBlock failed to return an ID; built-in ad blocker active.");
+                    EnableFallback("uBlock did not load; built-in ad blocker active.");
                 }
             }
             catch (Exception ex)
             {
-                EnableFallback("uBlock load fallback (" + ex.Message + "); built-in ad blocker active.");
+                EnableFallback("uBlock load problem (" + ex.Message + "); built-in ad blocker active.");
             }
         }
 
-        // Attaches the fallback WebResourceRequested filter and GPC header to a tab's WebView2 instance
+        // The request filter is ONLY attached when the fallback blocker is needed.
+        // When uBlock Origin Lite works, pages load without any extra per-request work (faster).
         public void AttachToWebView(CoreWebView2 webView)
         {
             if (webView == null)
+            {
+                return;
+            }
+
+            if (_extensionLoaded && !_useFallbackBlocker)
             {
                 return;
             }
@@ -289,24 +297,9 @@ namespace Veloce
                     return;
                 }
 
-                // Attach Global Privacy Control HTTP header (Sec-GPC: 1) when enabled
-                if (_settings == null || _settings.GlobalPrivacyControl)
-                {
-                    try
-                    {
-                        if (e.Request.Headers != null && !e.Request.Headers.Contains("Sec-GPC"))
-                        {
-                            e.Request.Headers.SetHeader("Sec-GPC", "1");
-                        }
-                    }
-                    catch
-                    {
-                    }
-                }
-
                 CoreWebView2 webView = sender as CoreWebView2;
 
-                // Check if ad blocking is disabled by the user for the current top-level page host
+                // Respect "ad blocking off for this site"
                 if (webView != null && !string.IsNullOrEmpty(webView.Source))
                 {
                     Uri topUri;
@@ -319,42 +312,20 @@ namespace Veloce
                     }
                 }
 
-                // Always block known 100 ad/tracker domains in Private windows (in case extensions are restricted in InPrivate)
-                // or whenever the fallback blocker is active
-                bool shouldRunDomainFilter = _useFallbackBlocker || !_extensionLoaded;
-                if (webView != null && webView.Profile != null && webView.Profile.IsInPrivateModeEnabled)
-                {
-                    shouldRunDomainFilter = true;
-                }
-
-                if (!shouldRunDomainFilter)
-                {
-                    return;
-                }
-
                 Uri uri;
-                if (!Uri.TryCreate(e.Request.Uri, UriKind.Absolute, out uri))
+                if (!Uri.TryCreate(e.Request.Uri, UriKind.Absolute, out uri) || string.IsNullOrEmpty(uri.Host))
                 {
                     return;
                 }
 
-                string host = uri.Host;
-                if (string.IsNullOrEmpty(host))
+                if (IsHostBlocked(uri.Host) && webView != null && webView.Environment != null)
                 {
-                    return;
-                }
-
-                if (IsHostBlocked(host))
-                {
-                    if (webView != null && webView.Environment != null)
-                    {
-                        e.Response = webView.Environment.CreateWebResourceResponse(
-                            Stream.Null,
-                            403,
-                            "Blocked",
-                            "Content-Type: text/plain");
-                        _blockedCount++;
-                    }
+                    e.Response = webView.Environment.CreateWebResourceResponse(
+                        Stream.Null,
+                        403,
+                        "Blocked",
+                        "Content-Type: text/plain");
+                    _blockedCount++;
                 }
             }
             catch
@@ -363,16 +334,22 @@ namespace Veloce
             }
         }
 
+        // Checks the host and each parent domain (ads.example.com -> example.com) against the list
         private static bool IsHostBlocked(string host)
         {
-            string lowerHost = host.ToLowerInvariant();
-            for (int i = 0; i < BlockedDomains.Length; i++)
+            string h = host.ToLowerInvariant().TrimEnd('.');
+            while (h.Length > 0)
             {
-                string domain = BlockedDomains[i].ToLowerInvariant();
-                if (lowerHost == domain || lowerHost.EndsWith("." + domain, StringComparison.Ordinal))
+                if (BlockedDomains.Contains(h))
                 {
                     return true;
                 }
+                int dot = h.IndexOf('.');
+                if (dot < 0)
+                {
+                    return false;
+                }
+                h = h.Substring(dot + 1);
             }
             return false;
         }

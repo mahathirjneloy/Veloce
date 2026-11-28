@@ -17,8 +17,12 @@ namespace Veloce
         public const string NewTabUrl = "https://app.browser/newtab.html";
         public const string SettingsUrl = "https://app.browser/settings.html";
         public const string SidebarUrl = "https://app.browser/sidebar.html";
+        private const string InternalPrefix = "https://app.browser/";
 
         private static readonly List<MainForm> OpenWindows = new List<MainForm>();
+
+        // One shared settings object for every window, so windows never overwrite each other's changes
+        private static Settings SharedSettings;
 
         private readonly bool _isPrivateWindow;
         private readonly string _startupArgumentUrl;
@@ -47,7 +51,7 @@ namespace Veloce
         private int _resizeStartX;
         private int _resizeStartWidth;
 
-        // Fullscreen state (separate tracking for F11 browser fullscreen and HTML5 video fullscreen)
+        // Fullscreen state (F11 browser fullscreen and HTML5 video fullscreen)
         private bool _isVideoFullScreen;
         private bool _isBrowserFullScreen;
         private FormBorderStyle _savedBorderStyle;
@@ -58,11 +62,16 @@ namespace Veloce
         private readonly Stack<string> _closedTabUrls = new Stack<string>();
         private BrowserTab _activeTab;
 
-        // Pending permission prompt callbacks by prompt ID
+        // Permission prompts are shown one at a time (queue), e.g. camera first, then microphone
         private int _nextPermissionPromptId = 1;
+        private int _activePermissionPromptId = -1;
+        private readonly Queue<int> _permissionQueue = new Queue<int>();
         private readonly Dictionary<int, Action<bool>> _pendingPermissions = new Dictionary<int, Action<bool>>();
         private readonly Dictionary<int, string> _pendingPermissionHosts = new Dictionary<int, string>();
         private readonly Dictionary<int, string> _pendingPermissionKinds = new Dictionary<int, string>();
+        private readonly Dictionary<int, string> _pendingPermissionLabels = new Dictionary<int, string>();
+
+        private bool _exitCleanupDone;
 
         public MainForm() : this(false, null, null)
         {
@@ -76,7 +85,11 @@ namespace Veloce
 
             try
             {
-                _settings = Settings.Load();
+                if (SharedSettings == null)
+                {
+                    SharedSettings = Settings.Load();
+                }
+                _settings = SharedSettings;
                 _securityManager = new SecurityManager(_settings);
                 _adBlocker = new AdBlocker(_settings, ShowStatusMessage);
 
@@ -104,12 +117,10 @@ namespace Veloce
             DragEnter += OnFormDragEnter;
             DragDrop += OnFormDragDrop;
 
-            // Main content panel holds all tab WebView2 controls
             _contentPanel = new Panel();
             _contentPanel.Dock = DockStyle.Fill;
             _contentPanel.BackColor = Color.FromArgb(27, 28, 31);
 
-            // Sidebar container (can be docked left or shown as a slide-in overlay)
             _sidebarHost = new Panel();
             _sidebarHost.Width = _settings.SidebarWidth;
             _sidebarHost.Dock = DockStyle.Left;
@@ -121,7 +132,6 @@ namespace Veloce
             _sidebarWebView.AllowExternalDrop = false;
             _sidebarHost.Controls.Add(_sidebarWebView);
 
-            // Draggable 4px right-edge resize splitter for the sidebar (200px to 400px)
             _resizeGrip = new Panel();
             _resizeGrip.Width = 4;
             _resizeGrip.Dock = DockStyle.Left;
@@ -131,7 +141,6 @@ namespace Veloce
             _resizeGrip.MouseMove += OnResizeGripMouseMove;
             _resizeGrip.MouseUp += OnResizeGripMouseUp;
 
-            // Minimal bottom status bar (auto-hides when idle, shows messages when needed)
             _statusBar = new Panel();
             _statusBar.Dock = DockStyle.Bottom;
             _statusBar.Height = 20;
@@ -146,6 +155,7 @@ namespace Veloce
             _statusLabel.TextAlign = ContentAlignment.MiddleLeft;
             _statusBar.Controls.Add(_statusLabel);
 
+            // Order matters for docking: content (fill) in front, then grip, sidebar, status bar at the back
             Controls.Add(_contentPanel);
             Controls.Add(_resizeGrip);
             Controls.Add(_sidebarHost);
@@ -153,7 +163,6 @@ namespace Veloce
 
             ApplySidebarDockState();
 
-            // Status bar auto-hide timer
             _statusClearTimer = new Timer();
             _statusClearTimer.Interval = 4500;
             _statusClearTimer.Tick += delegate
@@ -165,13 +174,11 @@ namespace Veloce
                 }
             };
 
-            // 5-minute background tab suspender timer
             _suspendCheckTimer = new Timer();
             _suspendCheckTimer.Interval = 30000;
             _suspendCheckTimer.Tick += OnSuspendCheckTimerTick;
             _suspendCheckTimer.Start();
 
-            // 100ms cursor position timer for hover-reveal when the sidebar is collapsed
             _hoverRevealTimer = new Timer();
             _hoverRevealTimer.Interval = 100;
             _hoverRevealTimer.Tick += OnHoverRevealTimerTick;
@@ -199,11 +206,38 @@ namespace Veloce
 
         protected override async void OnFormClosing(FormClosingEventArgs e)
         {
+            // "Clear cookies and cache when closing": wait for the cleanup, then close for real
+            if (!_isPrivateWindow &&
+                !_exitCleanupDone &&
+                _settings != null &&
+                _settings.ClearOnExit &&
+                _activeTab != null &&
+                _activeTab.Core != null &&
+                e.CloseReason != CloseReason.WindowsShutDown)
+            {
+                e.Cancel = true;
+                _exitCleanupDone = true;
+                try
+                {
+                    await _activeTab.ClearBrowsingDataAsync("cookies_cache");
+                }
+                catch
+                {
+                }
+                try
+                {
+                    Close();
+                }
+                catch
+                {
+                }
+                return;
+            }
+
             try
             {
                 OpenWindows.Remove(this);
 
-                // Save open tabs and pinned tabs if this is the main normal window
                 if (!_isPrivateWindow && _settings != null)
                 {
                     _settings.PinnedUrls.Clear();
@@ -222,18 +256,13 @@ namespace Veloce
                             _settings.PinnedUrls.Add(t.CurrentUrl);
                         }
                         else if (_settings.ReopenPreviousTabs &&
-                                 !t.CurrentUrl.StartsWith("https://app.browser/warning.html", StringComparison.OrdinalIgnoreCase))
+                                 !t.CurrentUrl.StartsWith(InternalPrefix + "warning.html", StringComparison.OrdinalIgnoreCase))
                         {
                             _settings.SessionUrls.Add(t.CurrentUrl);
                         }
                     }
 
                     _settings.Save();
-
-                    if (_settings.ClearOnExit && _activeTab != null)
-                    {
-                        await _activeTab.ClearBrowsingDataAsync("cookies_cache");
-                    }
                 }
             }
             catch
@@ -302,19 +331,34 @@ namespace Veloce
                     core.SetVirtualHostNameToFolderMapping(
                         "app.browser",
                         uiFolder,
-                        CoreWebView2HostResourceAccessKind.Allow);
+                        CoreWebView2HostResourceAccessKind.DenyCors);
                 }
 
                 core.Settings.IsStatusBarEnabled = false;
                 core.Settings.AreDefaultContextMenusEnabled = false;
                 core.Settings.IsZoomControlEnabled = false;
 
-                _sidebarWebView.AcceleratorKeyPressed += OnSidebarAcceleratorKeyPressed;
+                // The sidebar may only ever show our own sidebar page
+                core.NavigationStarting += delegate (object s, CoreWebView2NavigationStartingEventArgs a)
+                {
+                    if (a.Uri == null || !a.Uri.StartsWith(InternalPrefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        a.Cancel = true;
+                    }
+                };
+                core.NewWindowRequested += delegate (object s, CoreWebView2NewWindowRequestedEventArgs a)
+                {
+                    a.Handled = true;
+                };
+
+                // Note: keyboard shortcuts work through ProcessCmdKey below. The WinForms WebView2 control
+                // forwards accelerator keys (Ctrl/Alt/F-keys) to the form even when a page has focus.
                 core.WebMessageReceived += OnSidebarWebMessageReceived;
                 core.NavigationCompleted += delegate
                 {
                     _sidebarReady = true;
                     PushFullStateToSidebar();
+                    ShowNextPermissionPrompt();
                 };
 
                 core.Navigate(SidebarUrl);
@@ -333,33 +377,30 @@ namespace Veloce
 
                 if (!_isPrivateWindow && _settings != null)
                 {
-                    // 1. Reopen pinned tabs
-                    for (int i = 0; i < _settings.PinnedUrls.Count; i++)
+                    List<string> pinned = new List<string>(_settings.PinnedUrls);
+                    for (int i = 0; i < pinned.Count; i++)
                     {
-                        string pinnedUrl = _settings.PinnedUrls[i];
-                        if (!string.IsNullOrWhiteSpace(pinnedUrl))
+                        if (!string.IsNullOrWhiteSpace(pinned[i]))
                         {
-                            CreateNewTab(pinnedUrl, !openedAny, true);
+                            CreateNewTab(pinned[i], !openedAny, true);
                             openedAny = true;
                         }
                     }
 
-                    // 2. Restore previous session tabs if enabled
                     if (_settings.ReopenPreviousTabs)
                     {
-                        for (int i = 0; i < _settings.SessionUrls.Count; i++)
+                        List<string> session = new List<string>(_settings.SessionUrls);
+                        for (int i = 0; i < session.Count; i++)
                         {
-                            string sessionUrl = _settings.SessionUrls[i];
-                            if (!string.IsNullOrWhiteSpace(sessionUrl))
+                            if (!string.IsNullOrWhiteSpace(session[i]))
                             {
-                                CreateNewTab(sessionUrl, !openedAny, false);
+                                CreateNewTab(session[i], !openedAny, false);
                                 openedAny = true;
                             }
                         }
                     }
                 }
 
-                // 3. Open command-line argument file/URL if provided
                 if (!string.IsNullOrWhiteSpace(_startupArgumentUrl))
                 {
                     string resolved = BrowserTab.ResolveInputToUrl(_startupArgumentUrl, _settings);
@@ -367,7 +408,6 @@ namespace Veloce
                     openedAny = true;
                 }
 
-                // 4. Otherwise open the local New Tab page
                 if (!openedAny)
                 {
                     CreateNewTab(NewTabUrl, true, false);
@@ -402,7 +442,8 @@ namespace Veloce
             }
         }
 
-        // Creates a new tab and syncs the vertical tab list in the sidebar
+        // ===================== Tabs =====================
+
         public void CreateNewTab(string url, bool switchToTab)
         {
             CreateNewTab(url, switchToTab, false);
@@ -430,7 +471,6 @@ namespace Veloce
 
                 if (isPinned)
                 {
-                    // Insert pinned tabs together at the front of the list
                     int insertIdx = 0;
                     while (insertIdx < _tabs.Count && _tabs[insertIdx].IsPinned)
                     {
@@ -447,20 +487,56 @@ namespace Veloce
 
                 if (switchToTab || _activeTab == null)
                 {
+                    // SwitchToTab starts (loads) the tab
                     SwitchToTab(tab);
                 }
                 else
                 {
+                    // Background tabs load only when first opened (saves memory)
                     tab.Control.Visible = false;
                     tab.SetActiveState(false);
                     PushFullStateToSidebar();
                 }
-
-                Task initTask = tab.InitializeAsync();
             }
             catch (Exception ex)
             {
                 ShowStatusMessage("Could not create tab: " + ex.Message);
+            }
+        }
+
+        // Creates an empty tab for a website's pop-up / new window request (keeps sign-in pop-ups working)
+        public async Task<BrowserTab> CreateTabForNewWindowAsync()
+        {
+            try
+            {
+                if (_environment == null)
+                {
+                    return null;
+                }
+
+                BrowserTab tab = new BrowserTab(
+                    this,
+                    _environment,
+                    _adBlocker,
+                    _securityManager,
+                    _settings,
+                    null,
+                    _isPrivateWindow,
+                    false);
+
+                _tabs.Add(tab);
+                _contentPanel.Controls.Add(tab.Control);
+
+                // Start it before switching so SwitchToTab does not load a default page into it
+                Task<bool> init = tab.InitializeForNewWindowAsync();
+                SwitchToTab(tab);
+                await init;
+                return tab;
+            }
+            catch (Exception ex)
+            {
+                ShowStatusMessage("Could not open new window: " + ex.Message);
+                return null;
             }
         }
 
@@ -483,18 +559,43 @@ namespace Veloce
                     t.SetActiveState(isCurrent);
                 }
 
+                targetTab.StartIfNeeded();
                 targetTab.Control.BringToFront();
                 if (_isSidebarOverlayActive)
                 {
                     _sidebarHost.BringToFront();
                 }
 
-                Text = _activeTab.Title + (_isPrivateWindow ? (" - " + BrowserName + " (Private)") : (" - " + BrowserName));
+                UpdateWindowTitle();
                 PushFullStateToSidebar();
+
+                try
+                {
+                    targetTab.Control.Focus();
+                }
+                catch
+                {
+                }
             }
             catch (Exception ex)
             {
                 ShowStatusMessage("Tab switch error: " + ex.Message);
+            }
+        }
+
+        private void UpdateWindowTitle()
+        {
+            try
+            {
+                if (_activeTab == null)
+                {
+                    Text = _isPrivateWindow ? (BrowserName + " (Private)") : BrowserName;
+                    return;
+                }
+                Text = _activeTab.Title + (_isPrivateWindow ? (" - " + BrowserName + " (Private)") : (" - " + BrowserName));
+            }
+            catch
+            {
             }
         }
 
@@ -505,6 +606,11 @@ namespace Veloce
                 if (tab == null || !_tabs.Contains(tab))
                 {
                     return;
+                }
+
+                if (tab == _activeTab && _isVideoFullScreen)
+                {
+                    SetVideoFullScreenMode(false);
                 }
 
                 if (!_isPrivateWindow && !string.IsNullOrWhiteSpace(tab.CurrentUrl))
@@ -524,6 +630,7 @@ namespace Veloce
 
                 if (_tabs.Count == 0)
                 {
+                    _activeTab = null;
                     Close();
                     return;
                 }
@@ -641,15 +748,20 @@ namespace Veloce
         {
             try
             {
+                if (IsDisposed)
+                {
+                    return;
+                }
+
                 if (InvokeRequired)
                 {
                     BeginInvoke(new Action<BrowserTab>(OnTabStateChanged), tab);
                     return;
                 }
 
-                if (tab == _activeTab && _activeTab != null)
+                if (tab != null && tab == _activeTab)
                 {
-                    Text = _activeTab.Title + (_isPrivateWindow ? (" - " + BrowserName + " (Private)") : (" - " + BrowserName));
+                    UpdateWindowTitle();
                 }
 
                 PushFullStateToSidebar();
@@ -659,12 +771,13 @@ namespace Veloce
             }
         }
 
-        // Sends complete current tab, navigation, security, and theme state to ui/sidebar.html
+        // ===================== Sidebar state =====================
+
         public void PushFullStateToSidebar()
         {
             try
             {
-                if (!_sidebarReady || _sidebarWebView == null || _sidebarWebView.CoreWebView2 == null)
+                if (!_sidebarReady || _sidebarWebView == null || _sidebarWebView.CoreWebView2 == null || _settings == null)
                 {
                     return;
                 }
@@ -673,12 +786,12 @@ namespace Veloce
                 string activeHost = "";
                 bool isSecure = true;
 
-                if (activeUrl.StartsWith("https://app.browser/warning.html", StringComparison.OrdinalIgnoreCase))
+                if (activeUrl.StartsWith(InternalPrefix + "warning.html", StringComparison.OrdinalIgnoreCase))
                 {
                     isSecure = false;
                     activeHost = "Security Warning";
                 }
-                else if (activeUrl.StartsWith("https://app.browser/", StringComparison.OrdinalIgnoreCase))
+                else if (activeUrl.StartsWith(InternalPrefix, StringComparison.OrdinalIgnoreCase))
                 {
                     isSecure = true;
                     activeHost = BrowserName;
@@ -702,7 +815,7 @@ namespace Veloce
                 }
 
                 bool adblockSiteOn = (_adBlocker == null) || _adBlocker.IsAdBlockEnabledForHost(activeHost);
-                string sitePermsJson = (_settings != null) ? _settings.BuildSitePermissionsJson(activeHost) : "{}";
+                string sitePermsJson = _settings.BuildSitePermissionsJson(activeHost);
 
                 StringBuilder sb = new StringBuilder();
                 sb.Append("{");
@@ -785,7 +898,7 @@ namespace Veloce
             }
         }
 
-        // Synchronizes settings and search engine across all open windows, sidebars, newtab pages, and settings tabs
+        // Synchronizes settings and search engine across all windows, sidebars, new tab pages and settings tabs
         public static void BroadcastSettingsAllWindows(Settings updatedSettings)
         {
             try
@@ -799,7 +912,10 @@ namespace Veloce
                     }
 
                     win._settings = updatedSettings;
-                    NativeMethods.ApplyWindowTheme(win.Handle, updatedSettings.IsEffectiveDarkMode());
+                    if (win.IsHandleCreated)
+                    {
+                        NativeMethods.ApplyWindowTheme(win.Handle, updatedSettings.IsEffectiveDarkMode());
+                    }
                     win.PushFullStateToSidebar();
 
                     for (int i = 0; i < win._tabs.Count; i++)
@@ -814,7 +930,6 @@ namespace Veloce
             }
         }
 
-        // Displays a non-blocking "Pop-up blocked" banner inside the sidebar with an "Allow for this site" button
         public void NotifyPopupBlocked(string host, string blockedUrl)
         {
             try
@@ -839,7 +954,8 @@ namespace Veloce
             }
         }
 
-        // Displays a modern permission request card inside the sidebar ("example.com wants to use your camera — Allow / Block")
+        // ===================== Permission prompts (queued, one at a time) =====================
+
         public void PromptSitePermission(string host, string permissionKind, string displayLabel, Action<bool> callback)
         {
             try
@@ -854,24 +970,10 @@ namespace Veloce
                 _pendingPermissions[promptId] = callback;
                 _pendingPermissionHosts[promptId] = host ?? "";
                 _pendingPermissionKinds[promptId] = permissionKind ?? "";
+                _pendingPermissionLabels[promptId] = displayLabel ?? "access a feature";
+                _permissionQueue.Enqueue(promptId);
 
-                // Ensure sidebar is visible if collapsed so user sees the prompt
-                if (_settings.SidebarCollapsed && !_isSidebarOverlayActive)
-                {
-                    ShowSidebarOverlay(false);
-                }
-
-                if (_sidebarReady && _sidebarWebView != null && _sidebarWebView.CoreWebView2 != null)
-                {
-                    string json = "{\"type\":\"permissionPrompt\",\"id\":" + promptId +
-                                  ",\"host\":\"" + Settings.JsonEscape(host ?? "This site") +
-                                  "\",\"permission\":\"" + Settings.JsonEscape(displayLabel ?? "access a feature") + "\"}";
-                    _sidebarWebView.CoreWebView2.PostWebMessageAsJson(json);
-                }
-                else
-                {
-                    callback(false);
-                }
+                ShowNextPermissionPrompt();
             }
             catch
             {
@@ -879,10 +981,102 @@ namespace Veloce
             }
         }
 
+        private void ShowNextPermissionPrompt()
+        {
+            try
+            {
+                if (_activePermissionPromptId > 0)
+                {
+                    return;
+                }
+
+                while (_permissionQueue.Count > 0)
+                {
+                    int id = _permissionQueue.Dequeue();
+                    if (!_pendingPermissions.ContainsKey(id))
+                    {
+                        continue;
+                    }
+
+                    string host = _pendingPermissionHosts.ContainsKey(id) ? _pendingPermissionHosts[id] : "";
+                    string kind = _pendingPermissionKinds.ContainsKey(id) ? _pendingPermissionKinds[id] : "";
+                    string label = _pendingPermissionLabels.ContainsKey(id) ? _pendingPermissionLabels[id] : "access a feature";
+
+                    // The user may already have answered the same question for this site
+                    string saved = _settings.GetPermissionDecision(host, kind);
+                    if (string.Equals(saved, "allow", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(saved, "block", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ResolvePermission(id, string.Equals(saved, "allow", StringComparison.OrdinalIgnoreCase), false);
+                        continue;
+                    }
+
+                    if (!_sidebarReady || _sidebarWebView == null || _sidebarWebView.CoreWebView2 == null)
+                    {
+                        ResolvePermission(id, false, false);
+                        continue;
+                    }
+
+                    _activePermissionPromptId = id;
+
+                    if (_settings.SidebarCollapsed && !_isSidebarOverlayActive)
+                    {
+                        ShowSidebarOverlay(false);
+                    }
+
+                    string json = "{\"type\":\"permissionPrompt\",\"id\":" + id +
+                                  ",\"host\":\"" + Settings.JsonEscape(string.IsNullOrEmpty(host) ? "This site" : host) +
+                                  "\",\"permission\":\"" + Settings.JsonEscape(label) + "\"}";
+                    _sidebarWebView.CoreWebView2.PostWebMessageAsJson(json);
+                    return;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private void ResolvePermission(int id, bool allow, bool remember)
+        {
+            Action<bool> cb;
+            if (!_pendingPermissions.TryGetValue(id, out cb))
+            {
+                return;
+            }
+
+            string host = _pendingPermissionHosts.ContainsKey(id) ? _pendingPermissionHosts[id] : "";
+            string kind = _pendingPermissionKinds.ContainsKey(id) ? _pendingPermissionKinds[id] : "";
+
+            _pendingPermissions.Remove(id);
+            _pendingPermissionHosts.Remove(id);
+            _pendingPermissionKinds.Remove(id);
+            _pendingPermissionLabels.Remove(id);
+
+            if (remember && !string.IsNullOrEmpty(host) && !string.IsNullOrEmpty(kind))
+            {
+                _settings.SetPermissionDecision(host, kind, allow ? "allow" : "block");
+            }
+
+            try
+            {
+                cb(allow);
+            }
+            catch
+            {
+            }
+        }
+
+        // ===================== Messages from our pages =====================
+
         private void OnSidebarWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
         {
             try
             {
+                if (e.Source == null || !e.Source.StartsWith(InternalPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
                 string msg = e.TryGetWebMessageAsString();
                 if (!string.IsNullOrEmpty(msg))
                 {
@@ -899,7 +1093,7 @@ namespace Veloce
             HandleCommandString(sourceTab, message);
         }
 
-        // Handles all "command|arg1|arg2" messages sent from sidebar.html, newtab.html, settings.html, and warning.html
+        // Handles all "command|arg1|arg2" messages from sidebar.html, newtab.html, settings.html and warning.html
         private async void HandleCommandString(BrowserTab sourceTab, string rawMessage)
         {
             try
@@ -913,16 +1107,18 @@ namespace Veloce
                 string cmd = parts[0];
                 string arg1 = parts.Length > 1 ? parts[1] : "";
                 string arg2 = parts.Length > 2 ? parts[2] : "";
-                string arg3 = parts.Length > 3 ? parts[3] : "";
 
                 if (cmd == "nav")
                 {
-                    if (_activeTab != null)
+                    // Everything after "nav|" is the address/search text (it may itself contain "|")
+                    string navText = rawMessage.Length > 4 ? rawMessage.Substring(4) : "";
+                    BrowserTab target = sourceTab ?? _activeTab;
+                    if (target != null)
                     {
-                        _activeTab.Navigate(arg1);
-                        _activeTab.Control.Focus();
+                        target.Navigate(navText);
+                        try { target.Control.Focus(); } catch { }
                     }
-                    if (_isSidebarOverlayActive)
+                    if (sourceTab == null && _isSidebarOverlayActive)
                     {
                         HideSidebarOverlay();
                     }
@@ -955,8 +1151,7 @@ namespace Veloce
                 }
                 else if (cmd == "newTab")
                 {
-                    string target = string.IsNullOrWhiteSpace(arg1) ? NewTabUrl : arg1;
-                    CreateNewTab(target, true, false);
+                    CreateNewTab(NewTabUrl, true, false);
                 }
                 else if (cmd == "selectTab")
                 {
@@ -1005,7 +1200,7 @@ namespace Veloce
                     if (int.TryParse(arg1, out id))
                     {
                         BrowserTab t = FindTabById(id);
-                        if (t != null) CreateNewTab(t.CurrentUrl, true, t.IsPinned);
+                        if (t != null) CreateNewTab(t.CurrentUrl, true, false);
                     }
                 }
                 else if (cmd == "reloadTab")
@@ -1028,7 +1223,8 @@ namespace Veloce
                 }
                 else if (cmd == "reorderTab")
                 {
-                    int fromId, toId;
+                    int fromId;
+                    int toId;
                     if (int.TryParse(arg1, out fromId) && int.TryParse(arg2, out toId) && fromId != toId)
                     {
                         BrowserTab fromTab = FindTabById(fromId);
@@ -1037,6 +1233,7 @@ namespace Veloce
                         {
                             _tabs.Remove(fromTab);
                             int targetIdx = _tabs.IndexOf(toTab);
+                            if (targetIdx < 0) targetIdx = _tabs.Count;
                             _tabs.Insert(targetIdx, fromTab);
                             PushFullStateToSidebar();
                         }
@@ -1070,23 +1267,13 @@ namespace Veloce
                     if (int.TryParse(arg1, out promptId))
                     {
                         bool allow = string.Equals(arg2, "allow", StringComparison.OrdinalIgnoreCase);
-                        Action<bool> cb;
-                        if (_pendingPermissions.TryGetValue(promptId, out cb))
+                        ResolvePermission(promptId, allow, true);
+                        if (promptId == _activePermissionPromptId)
                         {
-                            _pendingPermissions.Remove(promptId);
-                            string host = _pendingPermissionHosts.ContainsKey(promptId) ? _pendingPermissionHosts[promptId] : "";
-                            string kind = _pendingPermissionKinds.ContainsKey(promptId) ? _pendingPermissionKinds[promptId] : "";
-                            _pendingPermissionHosts.Remove(promptId);
-                            _pendingPermissionKinds.Remove(promptId);
-
-                            if (!string.IsNullOrEmpty(host) && !string.IsNullOrEmpty(kind))
-                            {
-                                _settings.SetPermissionDecision(host, kind, allow ? "allow" : "block");
-                            }
-
-                            cb(allow);
-                            PushFullStateToSidebar();
+                            _activePermissionPromptId = -1;
                         }
+                        PushFullStateToSidebar();
+                        ShowNextPermissionPrompt();
                     }
                 }
                 else if (cmd == "allowPopupHost")
@@ -1094,9 +1281,10 @@ namespace Veloce
                     if (!string.IsNullOrWhiteSpace(arg1))
                     {
                         _securityManager.AllowPopupsForHost(arg1);
-                        if (!string.IsNullOrWhiteSpace(arg2))
+                        string popupUrl = parts.Length > 2 ? string.Join("|", parts, 2, parts.Length - 2) : "";
+                        if (!string.IsNullOrWhiteSpace(popupUrl))
                         {
-                            CreateNewTab(arg2, true, false);
+                            CreateNewTab(popupUrl, true, false);
                         }
                     }
                 }
@@ -1115,10 +1303,7 @@ namespace Veloce
                 else if (cmd == "clearData")
                 {
                     string scope = string.IsNullOrWhiteSpace(arg1) ? "all" : arg1;
-                    if (_activeTab != null)
-                    {
-                        await _activeTab.ClearBrowsingDataAsync(scope);
-                    }
+                    await ClearDataWithConfirmAsync(scope);
                 }
                 else if (cmd == "popupState")
                 {
@@ -1175,9 +1360,10 @@ namespace Veloce
                 }
                 else if (cmd == "warningProceed")
                 {
-                    // arg1 = kind (http or cert), arg2 = host, arg3 = targetUrl
+                    // arg1 = kind (http or cert), arg2 = host, the rest = target URL (may contain "|")
+                    string targetUrl = parts.Length > 3 ? string.Join("|", parts, 3, parts.Length - 3) : "";
                     BrowserTab targetTab = sourceTab ?? _activeTab;
-                    if (targetTab != null && !string.IsNullOrWhiteSpace(arg3))
+                    if (targetTab != null && !string.IsNullOrWhiteSpace(targetUrl))
                     {
                         if (string.Equals(arg1, "cert", StringComparison.OrdinalIgnoreCase))
                         {
@@ -1187,13 +1373,48 @@ namespace Veloce
                         {
                             _securityManager.AllowHttpForHostInSession(arg2);
                         }
-                        targetTab.Navigate(arg3);
+                        targetTab.Navigate(targetUrl);
                     }
                 }
             }
             catch (Exception ex)
             {
                 ShowStatusMessage("Command error: " + ex.Message);
+            }
+        }
+
+        // "Clear everything" asks first, so one accidental click does not sign you out of everything
+        private async Task ClearDataWithConfirmAsync(string scope)
+        {
+            try
+            {
+                if (_activeTab == null)
+                {
+                    return;
+                }
+
+                if (string.Equals(scope, "all", StringComparison.OrdinalIgnoreCase))
+                {
+                    DialogResult r = MessageBox.Show(
+                        this,
+                        "Clear all browsing data?\n\n" +
+                        "This removes cookies, site data, cache and history. You will be signed out of websites like Gmail and YouTube.\n\n" +
+                        "Saved passwords are kept.",
+                        BrowserName,
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning,
+                        MessageBoxDefaultButton.Button2);
+
+                    if (r != DialogResult.Yes)
+                    {
+                        return;
+                    }
+                }
+
+                await _activeTab.ClearBrowsingDataAsync(scope);
+            }
+            catch
+            {
             }
         }
 
@@ -1295,7 +1516,8 @@ namespace Veloce
 
                 long count = (_adBlocker != null) ? _adBlocker.BlockedCount : 0;
                 MessageBox.Show(
-                    "Built-in 100-Domain Ad & Tracker Blocker is active.\n\n" +
+                    this,
+                    "Built-in Ad & Tracker Blocker is active.\n\n" +
                     "Blocked ad/tracker requests this session: " + count,
                     BrowserName + " Shield",
                     MessageBoxButtons.OK,
@@ -1360,7 +1582,6 @@ namespace Veloce
             }
         }
 
-        // Drag-and-drop PDF or local file support
         private void OnFormDragEnter(object sender, DragEventArgs e)
         {
             try
@@ -1404,7 +1625,8 @@ namespace Veloce
             }
         }
 
-        // Sidebar resize splitter mouse handlers (200px to 400px)
+        // ===================== Sidebar resize, collapse and hover-reveal =====================
+
         private void OnResizeGripMouseDown(object sender, MouseEventArgs e)
         {
             if (e.Button == MouseButtons.Left)
@@ -1437,7 +1659,6 @@ namespace Veloce
             }
         }
 
-        // Sidebar collapse & hover-reveal overlay behavior
         public void ToggleSidebarCollapsed()
         {
             try
@@ -1474,6 +1695,11 @@ namespace Veloce
                 _sidebarHost.Width = _settings.SidebarWidth;
                 _sidebarHost.Visible = true;
                 _resizeGrip.Visible = true;
+
+                // Restore the correct docking order after the overlay changed it
+                _sidebarHost.BringToFront();
+                _resizeGrip.BringToFront();
+                _contentPanel.BringToFront();
             }
         }
 
@@ -1538,7 +1764,7 @@ namespace Veloce
         {
             try
             {
-                if (_isVideoFullScreen || !_settings.SidebarCollapsed)
+                if (_isVideoFullScreen || _settings == null || !_settings.SidebarCollapsed)
                 {
                     return;
                 }
@@ -1554,7 +1780,6 @@ namespace Veloce
 
                 if (!_isSidebarOverlayActive)
                 {
-                    // Reveal overlay when cursor touches the far left 6 pixels of the window
                     if (insideWindow && clientPt.X <= 6)
                     {
                         ShowSidebarOverlay(false);
@@ -1562,7 +1787,6 @@ namespace Veloce
                 }
                 else
                 {
-                    // Keep overlay open if mouse is inside sidebar, or a popup/menu/address bar is active
                     bool insideSidebar = clientPt.X >= 0 && clientPt.X <= (_sidebarHost.Width + 8) &&
                                          clientPt.Y >= 0 && clientPt.Y <= ClientSize.Height;
 
@@ -1608,7 +1832,8 @@ namespace Veloce
             }
         }
 
-        // Video fullscreen (completely hides sidebar and disables hover-reveal)
+        // ===================== Fullscreen =====================
+
         public void SetVideoFullScreenMode(bool fullScreen)
         {
             try
@@ -1661,7 +1886,6 @@ namespace Veloce
             }
         }
 
-        // F11 Browser Fullscreen
         public void ToggleBrowserFullScreen()
         {
             try
@@ -1693,9 +1917,10 @@ namespace Veloce
         {
             try
             {
-                for (int i = 0; i < _tabs.Count; i++)
+                List<BrowserTab> snapshot = new List<BrowserTab>(_tabs);
+                for (int i = 0; i < snapshot.Count; i++)
                 {
-                    BrowserTab tab = _tabs[i];
+                    BrowserTab tab = snapshot[i];
                     if (tab != null && tab != _activeTab)
                     {
                         await tab.CheckAndSuspendIfIdleAsync();
@@ -1725,7 +1950,10 @@ namespace Veloce
                 if (_statusLabel != null && _statusBar != null)
                 {
                     _statusLabel.Text = message;
-                    _statusBar.Visible = true;
+                    if (!_isVideoFullScreen)
+                    {
+                        _statusBar.Visible = true;
+                    }
                     _statusClearTimer.Stop();
                     _statusClearTimer.Start();
                 }
@@ -1735,30 +1963,9 @@ namespace Veloce
             }
         }
 
-        private void OnSidebarAcceleratorKeyPressed(object sender, CoreWebView2AcceleratorKeyPressedEventArgs e)
-        {
-            try
-            {
-                if (e != null &&
-                    (e.KeyEventKind == CoreWebView2KeyEventKind.KeyDown ||
-                     e.KeyEventKind == CoreWebView2KeyEventKind.SystemKeyDown))
-                {
-                    Keys keyData = (Keys)e.VirtualKey;
-                    if ((Control.ModifierKeys & Keys.Control) == Keys.Control) keyData |= Keys.Control;
-                    if ((Control.ModifierKeys & Keys.Shift) == Keys.Shift) keyData |= Keys.Shift;
-                    if ((Control.ModifierKeys & Keys.Alt) == Keys.Alt) keyData |= Keys.Alt;
+        // ===================== Keyboard shortcuts =====================
 
-                    if (HandleBrowserShortcut(keyData))
-                    {
-                        e.Handled = true;
-                    }
-                }
-            }
-            catch
-            {
-            }
-        }
-
+        // Receives shortcuts from the whole window, including while a web page has focus
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
             if (HandleBrowserShortcut(keyData))
@@ -1768,47 +1975,41 @@ namespace Veloce
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
-        // Handles ONLY the exact listed Veloce 2.0 shortcuts so Gmail/Docs shortcuts (Ctrl+B/I/U/K/Enter) never get stolen
+        // Handles ONLY the listed shortcuts so Gmail/Docs shortcuts (Ctrl+B/I/U/K/Enter) are never stolen
         public bool HandleBrowserShortcut(Keys keyData)
         {
             try
             {
-                // Ctrl + T: New Tab
                 if (keyData == (Keys.Control | Keys.T))
                 {
                     CreateNewTab(NewTabUrl, true, false);
                     return true;
                 }
 
-                // Ctrl + W: Close Tab
                 if (keyData == (Keys.Control | Keys.W))
                 {
                     if (_activeTab != null) CloseTab(_activeTab);
                     return true;
                 }
 
-                // Ctrl + Shift + T: Reopen Closed Tab
                 if (keyData == (Keys.Control | Keys.Shift | Keys.T))
                 {
                     ReopenClosedTab();
                     return true;
                 }
 
-                // Ctrl + Tab: Next Tab
                 if (keyData == (Keys.Control | Keys.Tab))
                 {
                     CycleTabs(1);
                     return true;
                 }
 
-                // Ctrl + Shift + Tab: Previous Tab
                 if (keyData == (Keys.Control | Keys.Shift | Keys.Tab))
                 {
                     CycleTabs(-1);
                     return true;
                 }
 
-                // Ctrl + 1..8: Go to Tab 1..8
                 if (keyData >= (Keys.Control | Keys.D1) && keyData <= (Keys.Control | Keys.D8))
                 {
                     int idx = (int)(keyData & Keys.KeyCode) - (int)Keys.D1;
@@ -1816,59 +2017,48 @@ namespace Veloce
                     return true;
                 }
 
-                // Ctrl + 9: Go to Last Tab
                 if (keyData == (Keys.Control | Keys.D9))
                 {
                     if (_tabs.Count > 0) SwitchToTabIndex(_tabs.Count - 1);
                     return true;
                 }
 
-                // Ctrl + L: Focus Address Bar (reveals sidebar overlay if hidden)
                 if (keyData == (Keys.Control | Keys.L))
                 {
                     FocusSidebarAddressBar();
                     return true;
                 }
 
-                // Ctrl + Shift + B: Toggle Sidebar
                 if (keyData == (Keys.Control | Keys.Shift | Keys.B))
                 {
                     ToggleSidebarCollapsed();
                     return true;
                 }
 
-                // Ctrl + Shift + N: New Private Window
                 if (keyData == (Keys.Control | Keys.Shift | Keys.N))
                 {
                     OpenNewPrivateWindow();
                     return true;
                 }
 
-                // Ctrl + O: Open File (PDFs, HTML, etc.)
                 if (keyData == (Keys.Control | Keys.O))
                 {
                     OpenFileWithDialog();
                     return true;
                 }
 
-                // Ctrl + Shift + Delete: Clear Browsing Data
                 if (keyData == (Keys.Control | Keys.Shift | Keys.Delete))
                 {
-                    if (_activeTab != null)
-                    {
-                        Task t = _activeTab.ClearBrowsingDataAsync("all");
-                    }
+                    Task t = ClearDataWithConfirmAsync("all");
                     return true;
                 }
 
-                // F5 or Ctrl + R: Reload
                 if (keyData == Keys.F5 || keyData == (Keys.Control | Keys.R))
                 {
                     if (_activeTab != null) _activeTab.Reload();
                     return true;
                 }
 
-                // Esc: Stop loading (or exit fullscreen / hide overlay)
                 if (keyData == Keys.Escape)
                 {
                     if (_isVideoFullScreen)
@@ -1889,49 +2079,42 @@ namespace Veloce
                     return false;
                 }
 
-                // Alt + Left: Back
                 if (keyData == (Keys.Alt | Keys.Left))
                 {
                     if (_activeTab != null) _activeTab.GoBack();
                     return true;
                 }
 
-                // Alt + Right: Forward
                 if (keyData == (Keys.Alt | Keys.Right))
                 {
                     if (_activeTab != null) _activeTab.GoForward();
                     return true;
                 }
 
-                // Ctrl + Plus: Zoom In
                 if (keyData == (Keys.Control | Keys.Oemplus) || keyData == (Keys.Control | Keys.Add))
                 {
                     if (_activeTab != null) _activeTab.AdjustZoom(0.1);
                     return true;
                 }
 
-                // Ctrl + Minus: Zoom Out
                 if (keyData == (Keys.Control | Keys.OemMinus) || keyData == (Keys.Control | Keys.Subtract))
                 {
                     if (_activeTab != null) _activeTab.AdjustZoom(-0.1);
                     return true;
                 }
 
-                // Ctrl + 0: Reset Zoom
                 if (keyData == (Keys.Control | Keys.D0) || keyData == (Keys.Control | Keys.NumPad0))
                 {
                     if (_activeTab != null) _activeTab.ResetZoom();
                     return true;
                 }
 
-                // F11: Browser Fullscreen
                 if (keyData == Keys.F11)
                 {
                     ToggleBrowserFullScreen();
                     return true;
                 }
 
-                // F12: DevTools
                 if (keyData == Keys.F12)
                 {
                     if (_activeTab != null) _activeTab.OpenDevTools();

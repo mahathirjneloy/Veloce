@@ -24,9 +24,10 @@
     <Reference Include="System.Net.Http" />
   </ItemGroup>
 
-  <!-- Copy the local HTML/CSS/JS UI folder into the build output folder -->
+  <!-- Copy the local HTML/CSS/JS UI folder into the build output folder.
+       "Update" (not "Include") avoids a duplicate-item build error, because the SDK already includes these files. -->
   <ItemGroup>
-    <None Include="ui\**" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="ui\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- Ensure x64 WebView2Loader.dll is always copied right next to Veloce.exe -->
